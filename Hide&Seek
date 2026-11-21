@@ -6,7 +6,7 @@ local localPlayer = Players.LocalPlayer
 local gameObjects = workspace:WaitForChild("GameObjects")
 
 local function getGameTitle()
-	local gameName = "Hide & Seek"
+	local gameName = "Hide and Seek Extreme"
 	pcall(function()
 		local info = MarketplaceService:GetProductInfo(game.PlaceId)
 		if info and type(info.Name) == "string" and info.Name ~= "" then
@@ -21,21 +21,24 @@ local hubTitle = getGameTitle()
 local State = {
 	AutoCoin = false,
 	ReturnPos = true,
-	CoinDelay = 0.15,
+	CoinDelay = 0.004,
+	EnableCoinESP = false,
 
 	EnableESP = false,
 	ESPShowIt = true,
 	AutoKillIT = false,
-	KillDelay = 0.45,
+	KillDelay = 0.2,
 	BackOffset = 2.5,
 
 	EvadeIT = false,
-	DangerDistance = 35,
+	DangerDistance = 40,
 	MinSafeDistance = 50,
-	EvadeCooldown = 2.5,
+	EvadeCooldown = 0.04,
+	InstantSnapThreshold = 25,
 }
 
 local lastEvadeTime = 0
+local lastItPositions = {}
 
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
@@ -49,7 +52,7 @@ local Window = Rayfield:CreateWindow({
 })
 
 -- ==========================================
--- FUNGSI HELPER & DETEKSI PERAN
+-- FUNGSI HELPER COIN & DETEKSI OBJEK
 -- ==========================================
 
 local function getPart(obj)
@@ -61,10 +64,77 @@ local function getPart(obj)
 	return nil
 end
 
-local function isTargetCredit(obj)
-	local nameLower = string.lower(obj.Name)
-	return string.find(nameLower, "credit", 1, true) ~= nil or string.find(nameLower, "coin", 1, true) ~= nil
+local function isPartVisibleAndActive(part)
+	if not part or not part.Parent or not part:IsDescendantOf(gameObjects) then
+		return false
+	end
+	if part.Transparency >= 0.95 then
+		return false
+	end
+	return true
 end
+
+local function getActiveCoins()
+	local coins = {}
+	local seenParts = {}
+
+	for _, desc in ipairs(gameObjects:GetDescendants()) do
+		local nameLower = string.lower(desc.Name)
+		local isNamedCoin = string.find(nameLower, "credit", 1, true) ~= nil
+			or string.find(nameLower, "coin", 1, true) ~= nil
+		local hasTouch = desc:IsA("TouchTransmitter")
+
+		if isNamedCoin or hasTouch then
+			local targetObj = hasTouch and desc.Parent or desc
+			local part = getPart(targetObj)
+
+			if part and not seenParts[part] and isPartVisibleAndActive(part) then
+				seenParts[part] = true
+				table.insert(coins, {
+					instance = targetObj,
+					part = part,
+				})
+			end
+		end
+	end
+
+	-- Fallback: cek child ke-4 dari GameObjects jika filter utama belum menemukan
+	if #coins == 0 then
+		local children = gameObjects:GetChildren()
+		local fourth = children[4]
+		if fourth then
+			for _, desc in ipairs(fourth:GetDescendants()) do
+				local part = getPart(desc)
+				if part and not seenParts[part] and isPartVisibleAndActive(part) then
+					seenParts[part] = true
+					table.insert(coins, {
+						instance = desc,
+						part = part,
+					})
+				end
+			end
+		end
+	end
+
+	return coins
+end
+
+local function triggerPhysicalTouch(hrp, part)
+	hrp.AssemblyLinearVelocity = Vector3.new(0, -4, 0)
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	hrp.CFrame = part.CFrame * CFrame.new(0, 0.25, 0)
+
+	if type(firetouchinterest) == "function" then
+		pcall(function()
+			firetouchinterest(hrp, part, 0)
+			firetouchinterest(hrp, part, 1)
+		end)
+	end
+end
+
+-- ==========================================
+-- FUNGSI DETEKSI PERAN & PLAYER
+-- ==========================================
 
 local function textLooksLikeIt(txt)
 	if type(txt) ~= "string" then
@@ -74,13 +144,11 @@ local function textLooksLikeIt(txt)
 	return clean == "IT" or (string.find(clean, "IT", 1, true) ~= nil and #clean <= 6)
 end
 
--- Cek apakah sebuah Character/Player tertentu sedang berstatus "IT"
 local function isCharacterIt(plr, character)
 	if not character then
 		return false
 	end
 
-	-- 1. Cek BillboardGui di PlayerGui yang menempel ke character
 	local playerGui = localPlayer:FindFirstChild("PlayerGui")
 	if playerGui then
 		for _, gui in ipairs(playerGui:GetDescendants()) do
@@ -94,7 +162,6 @@ local function isCharacterIt(plr, character)
 		end
 	end
 
-	-- 2. Cek TextLabel / BillboardGui di dalam character atau workspace yang mengarah ke character
 	for _, desc in ipairs(character:GetDescendants()) do
 		if desc:IsA("TextLabel") and textLooksLikeIt(desc.Text) then
 			return true
@@ -111,7 +178,6 @@ local function isCharacterIt(plr, character)
 		end
 	end
 
-	-- 3. Cek atribut / BoolValue / StringValue umum
 	if character:GetAttribute("IsIt") == true or character:GetAttribute("Role") == "It" then
 		return true
 	end
@@ -134,7 +200,6 @@ local function isLocalPlayerIt()
 	return isCharacterIt(localPlayer, localPlayer.Character)
 end
 
--- Ambil semua pemain hidup di workspace beserta flag apakah dia "IT"
 local function getAllAlivePlayersData()
 	local myChar = localPlayer.Character
 	local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
@@ -184,7 +249,6 @@ local function getActiveItList()
 	return itList
 end
 
--- Target untuk Auto Teleport saat menjadi "IT" (hanya yang bukan IT dan tidak ForceField)
 local function getValidTargets()
 	local all, myHRP = getAllAlivePlayersData()
 	local targets = {}
@@ -207,9 +271,22 @@ local function isPositionSafeFromIt(pos, itList, minDist)
 	return true
 end
 
+local function isSpotUnobstructed(pos)
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { localPlayer.Character }
+	local parts = workspace:GetPartBoundsInBox(CFrame.new(pos), Vector3.new(3, 5, 3), params)
+	for _, p in ipairs(parts) do
+		if p:IsA("BasePart") and p.CanCollide then
+			return false
+		end
+	end
+	return true
+end
+
 local function findRandomSafeCFrame(myHRP, itList)
 	local candidates = {}
-	local minSafe = State.MinSafeDistance
+	local minSafe = math.max(50, State.MinSafeDistance)
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= localPlayer then
@@ -217,8 +294,8 @@ local function findRandomSafeCFrame(myHRP, itList)
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			local hrp = char and char:FindFirstChild("HumanoidRootPart")
 			if char and char.Parent == workspace and hum and hrp and hum.Health > 0 and not isCharacterIt(plr, char) then
-				local candidatePos = hrp.Position + Vector3.new(0, 2, 0)
-				if isPositionSafeFromIt(candidatePos, itList, minSafe) then
+				local candidatePos = hrp.Position + Vector3.new(0, 2.5, 0)
+				if isPositionSafeFromIt(candidatePos, itList, minSafe) and isSpotUnobstructed(candidatePos) then
 					table.insert(candidates, CFrame.new(candidatePos))
 				end
 			end
@@ -229,25 +306,36 @@ local function findRandomSafeCFrame(myHRP, itList)
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.FilterDescendantsInstances = { localPlayer.Character }
 
-	for _ = 1, 24 do
+	for _ = 1, 36 do
 		local angle = math.random() * math.pi * 2
-		local radius = math.random(math.floor(minSafe), math.floor(minSafe + 95))
-		local originGuess = myHRP.Position + Vector3.new(math.cos(angle) * radius, 18, math.sin(angle) * radius)
+		local radius = math.random(math.floor(minSafe), math.floor(minSafe + 110))
+		local originGuess = myHRP.Position + Vector3.new(math.cos(angle) * radius, 25, math.sin(angle) * radius)
 
-		local result = workspace:Raycast(originGuess, Vector3.new(0, -60, 0), rayParams)
+		local result = workspace:Raycast(originGuess, Vector3.new(0, -80, 0), rayParams)
 		if result and result.Instance and result.Instance.CanCollide then
-			local safePos = result.Position + Vector3.new(0, 3, 0)
-			if isPositionSafeFromIt(safePos, itList, minSafe) then
+			local safePos = result.Position + Vector3.new(0, 3.2, 0)
+			if isPositionSafeFromIt(safePos, itList, minSafe) and isSpotUnobstructed(safePos) then
 				table.insert(candidates, CFrame.new(safePos))
 			end
 		end
 	end
 
-	if #candidates == 0 then
-		return nil
+	if #candidates > 0 then
+		return candidates[math.random(1, #candidates)]
 	end
 
-	return candidates[math.random(1, #candidates)]
+	if #itList > 0 and itList[1].hrp then
+		local itPos = itList[1].hrp.Position
+		local awayDir = (myHRP.Position - itPos)
+		if awayDir.Magnitude < 0.1 then
+			awayDir = Vector3.new(math.random() - 0.5, 0, math.random() - 0.5)
+		end
+		awayDir = Vector3.new(awayDir.X, 0, awayDir.Z).Unit
+		local emergencyPos = itPos + awayDir * (minSafe + 12) + Vector3.new(0, 3, 0)
+		return CFrame.new(emergencyPos)
+	end
+
+	return nil
 end
 
 -- ==========================================
@@ -258,7 +346,20 @@ local MainTab = Window:CreateTab("Coin & Farming", 4483362458)
 local HiderTab = Window:CreateTab("Hider Evade", 4483362458)
 local SeekerTab = Window:CreateTab("Seeker (IT) & ESP", 4483362458)
 
-MainTab:CreateSection("Auto Pickup Coin (Sentuhan Fisik)")
+MainTab:CreateSection("Status & Visual Coin")
+
+local CoinCountLabel = MainTab:CreateLabel("Coin Aktif di Map: 0")
+
+MainTab:CreateToggle({
+	Name = "ESP Coin / Credit + Distance",
+	CurrentValue = false,
+	Flag = "CoinESPToggle",
+	Callback = function(Value)
+		State.EnableCoinESP = Value
+	end,
+})
+
+MainTab:CreateSection("Auto Farm Coin (Sentuhan Fisik)")
 
 MainTab:CreateToggle({
 	Name = "Auto Teleport Coin",
@@ -280,22 +381,22 @@ MainTab:CreateToggle({
 
 MainTab:CreateSlider({
 	Name = "Jeda Teleport Coin (Detik)",
-	Range = {0.05, 0.5},
-	Increment = 0.05,
+	Range = {0.004, 0.5},
+	Increment = 0.001,
 	Suffix = "s",
-	CurrentValue = 0.15,
+	CurrentValue = 0.004,
 	Flag = "CoinDelaySlider",
 	Callback = function(Value)
 		State.CoinDelay = Value
 	end,
 })
 
-HiderTab:CreateSection("Deteksi IT & Random Teleport")
+HiderTab:CreateSection("Deteksi IT & Random Teleport (Anti-TP)")
 
 local ITProximityLabel = HiderTab:CreateLabel("Jarak IT Terdekat: -")
 
 HiderTab:CreateToggle({
-	Name = "Auto Random Teleport Saat IT Dekat",
+	Name = "Auto Random Teleport Saat IT Dekat / TP",
 	CurrentValue = false,
 	Flag = "EvadeITToggle",
 	Callback = function(Value)
@@ -305,10 +406,10 @@ HiderTab:CreateToggle({
 
 HiderTab:CreateSlider({
 	Name = "Radius Bahaya IT (Studs)",
-	Range = {15, 80},
+	Range = {15, 90},
 	Increment = 5,
 	Suffix = " studs",
-	CurrentValue = 35,
+	CurrentValue = 40,
 	Flag = "DangerDistSlider",
 	Callback = function(Value)
 		State.DangerDistance = Value
@@ -329,10 +430,10 @@ HiderTab:CreateSlider({
 
 HiderTab:CreateSlider({
 	Name = "Cooldown Teleport Kabur (Detik)",
-	Range = {0.5, 6},
-	Increment = 0.5,
+	Range = {0.04, 4},
+	Increment = 0.02,
 	Suffix = "s",
-	CurrentValue = 2.5,
+	CurrentValue = 0.04,
 	Flag = "EvadeCooldownSlider",
 	Callback = function(Value)
 		State.EvadeCooldown = Value
@@ -347,7 +448,7 @@ local AliveCountLabel = SeekerTab:CreateLabel("Target Hidup Tersisa: 0")
 SeekerTab:CreateSection("Visual & Teleport Pembunuh")
 
 SeekerTab:CreateToggle({
-	Name = "ESP + Distance (Merah: Target | Kuning: IT)",
+	Name = "ESP Player (Merah: Target | Kuning: IT)",
 	CurrentValue = false,
 	Flag = "ESPToggle",
 	Callback = function(Value)
@@ -375,10 +476,10 @@ SeekerTab:CreateToggle({
 
 SeekerTab:CreateSlider({
 	Name = "Jeda Teleport Target (Detik)",
-	Range = {0.2, 1.5},
+	Range = {0.1, 1.5},
 	Increment = 0.05,
 	Suffix = "s",
-	CurrentValue = 0.45,
+	CurrentValue = 0.2,
 	Flag = "KillDelaySlider",
 	Callback = function(Value)
 		State.KillDelay = Value
@@ -386,31 +487,44 @@ SeekerTab:CreateSlider({
 })
 
 -- ==========================================
--- SISTEM ESP + DISTANCE (BEDA WARNA TARGET & IT)
+-- SISTEM ESP PLAYER & ESP COIN
 -- ==========================================
 
 local espFolder = Instance.new("Folder")
 espFolder.Name = "Xdaniky_ESP_Container"
 espFolder.Parent = localPlayer:WaitForChild("PlayerGui")
 
-local espCache = {}
+local playerEspCache = {}
+local coinEspCache = {}
 
-local TARGET_FILL_COLOR = Color3.fromRGB(255, 65, 65)     -- Merah untuk Target / Hider
+local TARGET_FILL_COLOR = Color3.fromRGB(255, 65, 65)
 local TARGET_OUTLINE_COLOR = Color3.fromRGB(255, 220, 220)
 
-local IT_FILL_COLOR = Color3.fromRGB(255, 185, 15)         -- Kuning/Oranye untuk IT
+local IT_FILL_COLOR = Color3.fromRGB(255, 185, 15)
 local IT_OUTLINE_COLOR = Color3.fromRGB(255, 255, 120)
 
-local function clearESPForPlayer(userId)
-	local entry = espCache[userId]
+local COIN_FILL_COLOR = Color3.fromRGB(45, 235, 175)
+local COIN_OUTLINE_COLOR = Color3.fromRGB(200, 255, 240)
+
+local function clearPlayerESP(userId)
+	local entry = playerEspCache[userId]
 	if entry then
 		if entry.highlight then entry.highlight:Destroy() end
 		if entry.billboard then entry.billboard:Destroy() end
-		espCache[userId] = nil
+		playerEspCache[userId] = nil
 	end
 end
 
-local function updateESP(allPlayersData)
+local function clearCoinESP(part)
+	local entry = coinEspCache[part]
+	if entry then
+		if entry.highlight then entry.highlight:Destroy() end
+		if entry.billboard then entry.billboard:Destroy() end
+		coinEspCache[part] = nil
+	end
+end
+
+local function updatePlayerESP(allPlayersData)
 	local activeIds = {}
 
 	for _, item in ipairs(allPlayersData) do
@@ -421,7 +535,7 @@ local function updateESP(allPlayersData)
 		local plr = item.player
 		activeIds[plr.UserId] = true
 
-		local entry = espCache[plr.UserId]
+		local entry = playerEspCache[plr.UserId]
 		if not entry then
 			local hl = Instance.new("Highlight")
 			hl.Name = "PlayerHighlight"
@@ -447,7 +561,7 @@ local function updateESP(allPlayersData)
 			label.Parent = bb
 
 			entry = { highlight = hl, billboard = bb, label = label }
-			espCache[plr.UserId] = entry
+			playerEspCache[plr.UserId] = entry
 		end
 
 		entry.highlight.Adornee = item.character
@@ -466,26 +580,145 @@ local function updateESP(allPlayersData)
 		end
 	end
 
-	for userId in pairs(espCache) do
+	for userId in pairs(playerEspCache) do
 		if not activeIds[userId] then
-			clearESPForPlayer(userId)
+			clearPlayerESP(userId)
+		end
+	end
+end
+
+local function updateCoinESP(myHRP)
+	local coins = getActiveCoins()
+	local activeParts = {}
+
+	for _, c in ipairs(coins) do
+		local part = c.part
+		activeParts[part] = true
+
+		local entry = coinEspCache[part]
+		if not entry then
+			local hl = Instance.new("Highlight")
+			hl.Name = "CoinHighlight"
+			hl.Adornee = c.instance
+			hl.FillColor = COIN_FILL_COLOR
+			hl.OutlineColor = COIN_OUTLINE_COLOR
+			hl.FillTransparency = 0.35
+			hl.OutlineTransparency = 0
+			hl.Parent = espFolder
+
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "CoinTag"
+			bb.Adornee = part
+			bb.Size = UDim2.new(0, 145, 0, 30)
+			bb.StudsOffset = Vector3.new(0, 2, 0)
+			bb.AlwaysOnTop = true
+			bb.Parent = espFolder
+
+			local label = Instance.new("TextLabel")
+			label.Size = UDim2.new(1, 0, 1, 0)
+			label.BackgroundTransparency = 1
+			label.TextColor3 = COIN_OUTLINE_COLOR
+			label.TextStrokeTransparency = 0.25
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 12
+			label.Parent = bb
+
+			entry = { highlight = hl, billboard = bb, label = label }
+			coinEspCache[part] = entry
+		end
+
+		local dist = (part.Position - myHRP.Position).Magnitude
+		entry.highlight.Adornee = c.instance
+		entry.billboard.Adornee = part
+		entry.label.Text = string.format("Credit | %.0f studs", dist)
+	end
+
+	for part in pairs(coinEspCache) do
+		if not activeParts[part] or not part.Parent then
+			clearCoinESP(part)
 		end
 	end
 end
 
 RunService.RenderStepped:Connect(function()
 	local allData, myHRP = getAllAlivePlayersData()
+
 	if State.EnableESP and myHRP then
-		pcall(updateESP, allData)
+		pcall(updatePlayerESP, allData)
 	else
-		for userId in pairs(espCache) do
-			clearESPForPlayer(userId)
+		for userId in pairs(playerEspCache) do
+			clearPlayerESP(userId)
+		end
+	end
+
+	if State.EnableCoinESP and myHRP then
+		pcall(updateCoinESP, myHRP)
+	else
+		for part in pairs(coinEspCache) do
+			clearCoinESP(part)
 		end
 	end
 end)
 
 -- ==========================================
--- LOOPS RINGAN
+-- DETEKSI CEPAT ANTI-TP IT (HEARTBEAT)
+-- ==========================================
+
+RunService.Heartbeat:Connect(function()
+	local itList = getActiveItList()
+
+	local currentItMap = {}
+	for _, it in ipairs(itList) do
+		if it.player and it.hrp and it.hrp.Parent then
+			currentItMap[it.player.UserId] = it.hrp.Position
+		end
+	end
+
+	if State.EvadeIT and not isLocalPlayerIt() then
+		local myChar = localPlayer.Character
+		local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+		local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+
+		if myHRP and myHum and myHum.Health > 0 then
+			local shouldEvade = false
+
+			for _, it in ipairs(itList) do
+				local uid = it.player.UserId
+				local itPos = it.hrp.Position
+				local distToMe = (itPos - myHRP.Position).Magnitude
+
+				if distToMe <= State.DangerDistance then
+					shouldEvade = true
+					break
+				end
+
+				local prevPos = lastItPositions[uid]
+				if prevPos then
+					local jumpedDist = (itPos - prevPos).Magnitude
+					if jumpedDist >= State.InstantSnapThreshold and distToMe <= (State.DangerDistance + 30) then
+						shouldEvade = true
+						break
+					end
+				end
+			end
+
+			if shouldEvade and (os.clock() - lastEvadeTime) >= State.EvadeCooldown then
+				local safeCF = findRandomSafeCFrame(myHRP, itList)
+				if safeCF then
+					lastEvadeTime = os.clock()
+					myHRP.AssemblyLinearVelocity = Vector3.zero
+					myHRP.AssemblyAngularVelocity = Vector3.zero
+					myHRP.CFrame = safeCF
+				end
+			end
+		end
+	end
+
+	lastItPositions = currentItMap
+end)
+
+-- ==========================================
+-- LOOPS STATUS, AUTO COIN, & AUTO KILL IT
 -- ==========================================
 
 task.spawn(function()
@@ -493,6 +726,9 @@ task.spawn(function()
 		pcall(function()
 			local targets, myHRP = getValidTargets()
 			local isIt = isLocalPlayerIt()
+			local coins = getActiveCoins()
+
+			CoinCountLabel:Set("Coin Aktif di Map: " .. tostring(#coins))
 			RoleStatusLabel:Set("Status Peran: " .. (isIt and "KAMU ADALAH IT (Pembunuh)" or "Hider / Lobby"))
 			AliveCountLabel:Set("Target Hidup Tersisa: " .. tostring(#targets))
 
@@ -514,42 +750,7 @@ task.spawn(function()
 				ITProximityLabel:Set("Jarak IT Terdekat: -")
 			end
 		end)
-		task.wait(0.4)
-	end
-end)
-
-task.spawn(function()
-	while true do
-		if State.EvadeIT and not isLocalPlayerIt() then
-			pcall(function()
-				local myChar = localPlayer.Character
-				local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-				local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
-				if not myHRP or not myHum or myHum.Health <= 0 then
-					return
-				end
-
-				local itList = getActiveItList()
-				local itTooClose = false
-				for _, it in ipairs(itList) do
-					if (it.hrp.Position - myHRP.Position).Magnitude <= State.DangerDistance then
-						itTooClose = true
-						break
-					end
-				end
-
-				if itTooClose and (os.clock() - lastEvadeTime) >= State.EvadeCooldown then
-					local safeCF = findRandomSafeCFrame(myHRP, itList)
-					if safeCF then
-						lastEvadeTime = os.clock()
-						myHRP.AssemblyLinearVelocity = Vector3.zero
-						myHRP.AssemblyAngularVelocity = Vector3.zero
-						myHRP.CFrame = safeCF
-					end
-				end
-			end)
-		end
-		task.wait(0.2)
+		task.wait(0.35)
 	end
 end)
 
@@ -562,35 +763,34 @@ task.spawn(function()
 				local hum = character and character:FindFirstChildOfClass("Humanoid")
 
 				if hrp and hum and hum.Health > 0 then
-					local startCF = hrp.CFrame
-					local collectedAny = false
+					local coins = getActiveCoins()
+					if #coins > 0 then
+						local startCF = hrp.CFrame
+						local collectedAny = false
 
-					for _, obj in ipairs(gameObjects:GetDescendants()) do
-						if not State.AutoCoin then
-							break
-						end
+						for _, c in ipairs(coins) do
+							if not State.AutoCoin then
+								break
+							end
 
-						if isTargetCredit(obj) then
-							local part = getPart(obj)
-							if part and part:IsDescendantOf(gameObjects) and part.Parent then
+							local part = c.part
+							if isPartVisibleAndActive(part) then
 								collectedAny = true
-								hrp.AssemblyLinearVelocity = Vector3.zero
-								hrp.AssemblyAngularVelocity = Vector3.zero
-								hrp.CFrame = part.CFrame * CFrame.new(0, 0.5, 0)
-								task.wait(State.CoinDelay)
+								triggerPhysicalTouch(hrp, part)
+								task.wait(math.max(0.004, State.CoinDelay))
 							end
 						end
-					end
 
-					if collectedAny and State.ReturnPos and hrp.Parent then
-						hrp.AssemblyLinearVelocity = Vector3.zero
-						hrp.AssemblyAngularVelocity = Vector3.zero
-						hrp.CFrame = startCF
+						if collectedAny and State.ReturnPos and hrp.Parent and hum.Health > 0 then
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.AssemblyAngularVelocity = Vector3.zero
+							hrp.CFrame = startCF
+						end
 					end
 				end
 			end)
 		end
-		task.wait(0.35)
+		task.wait(0.01)
 	end
 end)
 
