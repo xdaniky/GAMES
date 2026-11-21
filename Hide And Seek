@@ -1,0 +1,612 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+local localPlayer = Players.LocalPlayer
+local gameObjects = workspace:WaitForChild("GameObjects")
+
+local function getGameTitle()
+	local gameName = "Hide & Seek"
+	pcall(function()
+		local info = MarketplaceService:GetProductInfo(game.PlaceId)
+		if info and type(info.Name) == "string" and info.Name ~= "" then
+			gameName = info.Name
+		end
+	end)
+	return "Xdaniky Hub : " .. gameName
+end
+
+local hubTitle = getGameTitle()
+
+local State = {
+	AutoCoin = false,
+	ReturnPos = true,
+	CoinDelay = 0.15,
+
+	EnableESP = false,
+	ESPShowIt = true,
+	AutoKillIT = false,
+	KillDelay = 0.45,
+	BackOffset = 2.5,
+
+	EvadeIT = false,
+	DangerDistance = 35,
+	MinSafeDistance = 50,
+	EvadeCooldown = 2.5,
+}
+
+local lastEvadeTime = 0
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = hubTitle,
+	LoadingTitle = hubTitle,
+	LoadingSubtitle = "Multi-Feature Script",
+	ConfigurationSaving = {
+		Enabled = false,
+	},
+})
+
+-- ==========================================
+-- FUNGSI HELPER & DETEKSI PERAN
+-- ==========================================
+
+local function getPart(obj)
+	if obj:IsA("BasePart") then
+		return obj
+	elseif obj:IsA("Model") then
+		return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local function isTargetCredit(obj)
+	local nameLower = string.lower(obj.Name)
+	return string.find(nameLower, "credit", 1, true) ~= nil or string.find(nameLower, "coin", 1, true) ~= nil
+end
+
+local function textLooksLikeIt(txt)
+	if type(txt) ~= "string" then
+		return false
+	end
+	local clean = string.upper(string.gsub(txt, "^%s*(.-)%s*$", "%1"))
+	return clean == "IT" or (string.find(clean, "IT", 1, true) ~= nil and #clean <= 6)
+end
+
+-- Cek apakah sebuah Character/Player tertentu sedang berstatus "IT"
+local function isCharacterIt(plr, character)
+	if not character then
+		return false
+	end
+
+	-- 1. Cek BillboardGui di PlayerGui yang menempel ke character
+	local playerGui = localPlayer:FindFirstChild("PlayerGui")
+	if playerGui then
+		for _, gui in ipairs(playerGui:GetDescendants()) do
+			if gui:IsA("BillboardGui") and gui.Adornee and gui.Adornee:IsDescendantOf(character) then
+				for _, lbl in ipairs(gui:GetDescendants()) do
+					if lbl:IsA("TextLabel") and textLooksLikeIt(lbl.Text) then
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	-- 2. Cek TextLabel / BillboardGui di dalam character atau workspace yang mengarah ke character
+	for _, desc in ipairs(character:GetDescendants()) do
+		if desc:IsA("TextLabel") and textLooksLikeIt(desc.Text) then
+			return true
+		end
+	end
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("BillboardGui") and desc.Adornee and desc.Adornee:IsDescendantOf(character) then
+			for _, lbl in ipairs(desc:GetDescendants()) do
+				if lbl:IsA("TextLabel") and textLooksLikeIt(lbl.Text) then
+					return true
+				end
+			end
+		end
+	end
+
+	-- 3. Cek atribut / BoolValue / StringValue umum
+	if character:GetAttribute("IsIt") == true or character:GetAttribute("Role") == "It" then
+		return true
+	end
+	if plr and (plr:GetAttribute("IsIt") == true or plr:GetAttribute("Role") == "It") then
+		return true
+	end
+
+	for _, val in ipairs(character:GetChildren()) do
+		if val:IsA("BoolValue") and string.find(string.lower(val.Name), "it", 1, true) and val.Value == true then
+			return true
+		elseif val:IsA("StringValue") and string.find(string.lower(val.Name), "role", 1, true) and string.lower(val.Value) == "it" then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function isLocalPlayerIt()
+	return isCharacterIt(localPlayer, localPlayer.Character)
+end
+
+-- Ambil semua pemain hidup di workspace beserta flag apakah dia "IT"
+local function getAllAlivePlayersData()
+	local myChar = localPlayer.Character
+	local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local list = {}
+
+	if not myHRP then
+		return list, nil
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= localPlayer then
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hasForceField = char and char:FindFirstChildOfClass("ForceField")
+
+			if char and char.Parent == workspace and hum and hrp and hum.Health > 0 then
+				local isIt = isCharacterIt(plr, char)
+				local dist = (hrp.Position - myHRP.Position).Magnitude
+				table.insert(list, {
+					player = plr,
+					character = char,
+					hrp = hrp,
+					distance = dist,
+					isIt = isIt,
+					hasForceField = hasForceField ~= nil,
+				})
+			end
+		end
+	end
+
+	table.sort(list, function(a, b)
+		return a.distance < b.distance
+	end)
+
+	return list, myHRP
+end
+
+local function getActiveItList()
+	local all = getAllAlivePlayersData()
+	local itList = {}
+	for _, item in ipairs(all) do
+		if item.isIt then
+			table.insert(itList, item)
+		end
+	end
+	return itList
+end
+
+-- Target untuk Auto Teleport saat menjadi "IT" (hanya yang bukan IT dan tidak ForceField)
+local function getValidTargets()
+	local all, myHRP = getAllAlivePlayersData()
+	local targets = {}
+	for _, item in ipairs(all) do
+		if not item.isIt and not item.hasForceField then
+			table.insert(targets, item)
+		end
+	end
+	return targets, myHRP
+end
+
+local function isPositionSafeFromIt(pos, itList, minDist)
+	for _, it in ipairs(itList) do
+		if it.hrp and it.hrp.Parent then
+			if (pos - it.hrp.Position).Magnitude < minDist then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function findRandomSafeCFrame(myHRP, itList)
+	local candidates = {}
+	local minSafe = State.MinSafeDistance
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= localPlayer then
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if char and char.Parent == workspace and hum and hrp and hum.Health > 0 and not isCharacterIt(plr, char) then
+				local candidatePos = hrp.Position + Vector3.new(0, 2, 0)
+				if isPositionSafeFromIt(candidatePos, itList, minSafe) then
+					table.insert(candidates, CFrame.new(candidatePos))
+				end
+			end
+		end
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { localPlayer.Character }
+
+	for _ = 1, 24 do
+		local angle = math.random() * math.pi * 2
+		local radius = math.random(math.floor(minSafe), math.floor(minSafe + 95))
+		local originGuess = myHRP.Position + Vector3.new(math.cos(angle) * radius, 18, math.sin(angle) * radius)
+
+		local result = workspace:Raycast(originGuess, Vector3.new(0, -60, 0), rayParams)
+		if result and result.Instance and result.Instance.CanCollide then
+			local safePos = result.Position + Vector3.new(0, 3, 0)
+			if isPositionSafeFromIt(safePos, itList, minSafe) then
+				table.insert(candidates, CFrame.new(safePos))
+			end
+		end
+	end
+
+	if #candidates == 0 then
+		return nil
+	end
+
+	return candidates[math.random(1, #candidates)]
+end
+
+-- ==========================================
+-- UI TABS & CONTROLS
+-- ==========================================
+
+local MainTab = Window:CreateTab("Coin & Farming", 4483362458)
+local HiderTab = Window:CreateTab("Hider Evade", 4483362458)
+local SeekerTab = Window:CreateTab("Seeker (IT) & ESP", 4483362458)
+
+MainTab:CreateSection("Auto Pickup Coin (Sentuhan Fisik)")
+
+MainTab:CreateToggle({
+	Name = "Auto Teleport Coin",
+	CurrentValue = false,
+	Flag = "AutoCoinToggle",
+	Callback = function(Value)
+		State.AutoCoin = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Kembali ke Posisi Awal",
+	CurrentValue = true,
+	Flag = "ReturnPosToggle",
+	Callback = function(Value)
+		State.ReturnPos = Value
+	end,
+})
+
+MainTab:CreateSlider({
+	Name = "Jeda Teleport Coin (Detik)",
+	Range = {0.05, 0.5},
+	Increment = 0.05,
+	Suffix = "s",
+	CurrentValue = 0.15,
+	Flag = "CoinDelaySlider",
+	Callback = function(Value)
+		State.CoinDelay = Value
+	end,
+})
+
+HiderTab:CreateSection("Deteksi IT & Random Teleport")
+
+local ITProximityLabel = HiderTab:CreateLabel("Jarak IT Terdekat: -")
+
+HiderTab:CreateToggle({
+	Name = "Auto Random Teleport Saat IT Dekat",
+	CurrentValue = false,
+	Flag = "EvadeITToggle",
+	Callback = function(Value)
+		State.EvadeIT = Value
+	end,
+})
+
+HiderTab:CreateSlider({
+	Name = "Radius Bahaya IT (Studs)",
+	Range = {15, 80},
+	Increment = 5,
+	Suffix = " studs",
+	CurrentValue = 35,
+	Flag = "DangerDistSlider",
+	Callback = function(Value)
+		State.DangerDistance = Value
+	end,
+})
+
+HiderTab:CreateSlider({
+	Name = "Jarak Aman Minimal dari IT (Studs)",
+	Range = {50, 160},
+	Increment = 5,
+	Suffix = " studs",
+	CurrentValue = 50,
+	Flag = "MinSafeDistSlider",
+	Callback = function(Value)
+		State.MinSafeDistance = Value
+	end,
+})
+
+HiderTab:CreateSlider({
+	Name = "Cooldown Teleport Kabur (Detik)",
+	Range = {0.5, 6},
+	Increment = 0.5,
+	Suffix = "s",
+	CurrentValue = 2.5,
+	Flag = "EvadeCooldownSlider",
+	Callback = function(Value)
+		State.EvadeCooldown = Value
+	end,
+})
+
+SeekerTab:CreateSection("Status & Deteksi")
+
+local RoleStatusLabel = SeekerTab:CreateLabel("Status Peran: Mengecek...")
+local AliveCountLabel = SeekerTab:CreateLabel("Target Hidup Tersisa: 0")
+
+SeekerTab:CreateSection("Visual & Teleport Pembunuh")
+
+SeekerTab:CreateToggle({
+	Name = "ESP + Distance (Merah: Target | Kuning: IT)",
+	CurrentValue = false,
+	Flag = "ESPToggle",
+	Callback = function(Value)
+		State.EnableESP = Value
+	end,
+})
+
+SeekerTab:CreateToggle({
+	Name = "Tampilkan ESP Khusus IT",
+	CurrentValue = true,
+	Flag = "ESPShowItToggle",
+	Callback = function(Value)
+		State.ESPShowIt = Value
+	end,
+})
+
+SeekerTab:CreateToggle({
+	Name = "Auto Teleport Target (Hanya Saat IT)",
+	CurrentValue = false,
+	Flag = "AutoKillITToggle",
+	Callback = function(Value)
+		State.AutoKillIT = Value
+	end,
+})
+
+SeekerTab:CreateSlider({
+	Name = "Jeda Teleport Target (Detik)",
+	Range = {0.2, 1.5},
+	Increment = 0.05,
+	Suffix = "s",
+	CurrentValue = 0.45,
+	Flag = "KillDelaySlider",
+	Callback = function(Value)
+		State.KillDelay = Value
+	end,
+})
+
+-- ==========================================
+-- SISTEM ESP + DISTANCE (BEDA WARNA TARGET & IT)
+-- ==========================================
+
+local espFolder = Instance.new("Folder")
+espFolder.Name = "Xdaniky_ESP_Container"
+espFolder.Parent = localPlayer:WaitForChild("PlayerGui")
+
+local espCache = {}
+
+local TARGET_FILL_COLOR = Color3.fromRGB(255, 65, 65)     -- Merah untuk Target / Hider
+local TARGET_OUTLINE_COLOR = Color3.fromRGB(255, 220, 220)
+
+local IT_FILL_COLOR = Color3.fromRGB(255, 185, 15)         -- Kuning/Oranye untuk IT
+local IT_OUTLINE_COLOR = Color3.fromRGB(255, 255, 120)
+
+local function clearESPForPlayer(userId)
+	local entry = espCache[userId]
+	if entry then
+		if entry.highlight then entry.highlight:Destroy() end
+		if entry.billboard then entry.billboard:Destroy() end
+		espCache[userId] = nil
+	end
+end
+
+local function updateESP(allPlayersData)
+	local activeIds = {}
+
+	for _, item in ipairs(allPlayersData) do
+		if item.isIt and not State.ESPShowIt then
+			continue
+		end
+
+		local plr = item.player
+		activeIds[plr.UserId] = true
+
+		local entry = espCache[plr.UserId]
+		if not entry then
+			local hl = Instance.new("Highlight")
+			hl.Name = "PlayerHighlight"
+			hl.Adornee = item.character
+			hl.FillTransparency = 0.5
+			hl.OutlineTransparency = 0
+			hl.Parent = espFolder
+
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "PlayerTag"
+			bb.Adornee = item.hrp
+			bb.Size = UDim2.new(0, 175, 0, 38)
+			bb.StudsOffset = Vector3.new(0, 3.2, 0)
+			bb.AlwaysOnTop = true
+			bb.Parent = espFolder
+
+			local label = Instance.new("TextLabel")
+			label.Size = UDim2.new(1, 0, 1, 0)
+			label.BackgroundTransparency = 1
+			label.TextStrokeTransparency = 0.2
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 13
+			label.Parent = bb
+
+			entry = { highlight = hl, billboard = bb, label = label }
+			espCache[plr.UserId] = entry
+		end
+
+		entry.highlight.Adornee = item.character
+		entry.billboard.Adornee = item.hrp
+
+		if item.isIt then
+			entry.highlight.FillColor = IT_FILL_COLOR
+			entry.highlight.OutlineColor = IT_OUTLINE_COLOR
+			entry.label.TextColor3 = IT_OUTLINE_COLOR
+			entry.label.Text = string.format("[IT] %s | %.0f studs", plr.DisplayName, item.distance)
+		else
+			entry.highlight.FillColor = TARGET_FILL_COLOR
+			entry.highlight.OutlineColor = TARGET_OUTLINE_COLOR
+			entry.label.TextColor3 = Color3.fromRGB(255, 255, 255)
+			entry.label.Text = string.format("%s | %.0f studs", plr.DisplayName, item.distance)
+		end
+	end
+
+	for userId in pairs(espCache) do
+		if not activeIds[userId] then
+			clearESPForPlayer(userId)
+		end
+	end
+end
+
+RunService.RenderStepped:Connect(function()
+	local allData, myHRP = getAllAlivePlayersData()
+	if State.EnableESP and myHRP then
+		pcall(updateESP, allData)
+	else
+		for userId in pairs(espCache) do
+			clearESPForPlayer(userId)
+		end
+	end
+end)
+
+-- ==========================================
+-- LOOPS RINGAN
+-- ==========================================
+
+task.spawn(function()
+	while true do
+		pcall(function()
+			local targets, myHRP = getValidTargets()
+			local isIt = isLocalPlayerIt()
+			RoleStatusLabel:Set("Status Peran: " .. (isIt and "KAMU ADALAH IT (Pembunuh)" or "Hider / Lobby"))
+			AliveCountLabel:Set("Target Hidup Tersisa: " .. tostring(#targets))
+
+			if myHRP then
+				local itList = getActiveItList()
+				local nearestDist = nil
+				for _, it in ipairs(itList) do
+					local d = (it.hrp.Position - myHRP.Position).Magnitude
+					if not nearestDist or d < nearestDist then
+						nearestDist = d
+					end
+				end
+				if nearestDist then
+					ITProximityLabel:Set(string.format("Jarak IT Terdekat: %.0f studs", nearestDist))
+				else
+					ITProximityLabel:Set("Jarak IT Terdekat: Tidak ada IT terdeteksi")
+				end
+			else
+				ITProximityLabel:Set("Jarak IT Terdekat: -")
+			end
+		end)
+		task.wait(0.4)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if State.EvadeIT and not isLocalPlayerIt() then
+			pcall(function()
+				local myChar = localPlayer.Character
+				local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+				local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+				if not myHRP or not myHum or myHum.Health <= 0 then
+					return
+				end
+
+				local itList = getActiveItList()
+				local itTooClose = false
+				for _, it in ipairs(itList) do
+					if (it.hrp.Position - myHRP.Position).Magnitude <= State.DangerDistance then
+						itTooClose = true
+						break
+					end
+				end
+
+				if itTooClose and (os.clock() - lastEvadeTime) >= State.EvadeCooldown then
+					local safeCF = findRandomSafeCFrame(myHRP, itList)
+					if safeCF then
+						lastEvadeTime = os.clock()
+						myHRP.AssemblyLinearVelocity = Vector3.zero
+						myHRP.AssemblyAngularVelocity = Vector3.zero
+						myHRP.CFrame = safeCF
+					end
+				end
+			end)
+		end
+		task.wait(0.2)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if State.AutoCoin then
+			pcall(function()
+				local character = localPlayer.Character
+				local hrp = character and character:FindFirstChild("HumanoidRootPart")
+				local hum = character and character:FindFirstChildOfClass("Humanoid")
+
+				if hrp and hum and hum.Health > 0 then
+					local startCF = hrp.CFrame
+					local collectedAny = false
+
+					for _, obj in ipairs(gameObjects:GetDescendants()) do
+						if not State.AutoCoin then
+							break
+						end
+
+						if isTargetCredit(obj) then
+							local part = getPart(obj)
+							if part and part:IsDescendantOf(gameObjects) and part.Parent then
+								collectedAny = true
+								hrp.AssemblyLinearVelocity = Vector3.zero
+								hrp.AssemblyAngularVelocity = Vector3.zero
+								hrp.CFrame = part.CFrame * CFrame.new(0, 0.5, 0)
+								task.wait(State.CoinDelay)
+							end
+						end
+					end
+
+					if collectedAny and State.ReturnPos and hrp.Parent then
+						hrp.AssemblyLinearVelocity = Vector3.zero
+						hrp.AssemblyAngularVelocity = Vector3.zero
+						hrp.CFrame = startCF
+					end
+				end
+			end)
+		end
+		task.wait(0.35)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if State.AutoKillIT and isLocalPlayerIt() then
+			pcall(function()
+				local targets, myHRP = getValidTargets()
+				if myHRP and #targets > 0 then
+					local chosen = targets[1]
+					myHRP.AssemblyLinearVelocity = Vector3.zero
+					myHRP.AssemblyAngularVelocity = Vector3.zero
+					myHRP.CFrame = chosen.hrp.CFrame * CFrame.new(0, 1, State.BackOffset)
+				end
+			end)
+		end
+		task.wait(State.KillDelay)
+	end
+end)
