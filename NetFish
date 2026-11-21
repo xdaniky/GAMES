@@ -1,0 +1,1946 @@
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+if getgenv().XdanikyRunning then
+	getgenv().XdanikyRunning = false
+	task.wait(0.2)
+end
+
+pcall(function()
+	for _, gui in ipairs(game:GetService("CoreGui"):GetChildren()) do
+		if gui.Name:find("Rayfield") or gui.Name:find("Xdaniky") then
+			gui:Destroy()
+		end
+	end
+end)
+
+getgenv().XdanikyRunning = true
+
+local success, Rayfield = pcall(function()
+	return loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+end)
+
+if not success or not Rayfield then
+	return
+end
+
+local Window = Rayfield:CreateWindow({
+	Name = "Xdaniky Hub | Net a Fish Ultimate",
+	LoadingTitle = "Memuat Fitur Premium...",
+	LoadingSubtitle = "Auto Farm, SpearGun, Auto Upgrade & Auto Claim",
+	ConfigurationSaving = { Enabled = false },
+	KeySystem = false,
+})
+
+local Config = {
+	AutoFishing = false,
+	ReelOnlyWhenFull = true,
+	AutoSpearShoot = false,
+	AutoEquipBest = false,
+	AutoUpgrade = false,
+	AutoUpgradeBoat = false,
+	AutoUpgradeHelper = false,
+	AutoUpgradeSpear = false,
+	AutoUpgradeSkillTree = false,
+	AutoResetSkillTreeWhenReady = false,
+	SkillTreeBranch = "NET",
+	SkillArgMode = 1, -- 1 = ("buy", skillId), 2 = (skillId), 3 = ("upgrade", skillId), 4 = ("learn", skillId)
+	ResetArgMode = 1, -- 1 = ("reset"), 2 = ("Reset"), 3 = ("resetSkills")
+	SpinAnimDelay = 4.8,
+	AutoCollectPad = false,
+	AutoContract = false, -- Mencakup Quest/Contract, Pass & Spin
+	AutoClaimGift = false,
+	AutoRedeemCodes = false,
+	AutoRollTraits = false,
+	AutoEquipBestTrait = false,
+	AutoRebirth = false,
+	DebugLogs = true,
+	MenuVisible = true,
+	ToggleKey = Enum.KeyCode.LeftControl,
+}
+
+local BranchNodeOrder = {
+	NET = { "Weave", "Wide", "Heavy", "Double", "NetCap", "Pockets", "Sweep", "Surge" },
+	LUCK = { "Lucky", "Shimmer", "Sense", "Siren", "LuckCap", "Moon", "Prism", "Blessing" },
+	FORTUNE = { "Polish", "Haggle", "Night", "Bargain", "FortCap", "Mogul", "Dividends", "GoldTide" },
+	["CREW & DOCK"] = { "Drills", "Aim", "Ship", "Treats", "Eyes", "CrewCap", "Tireless", "Eagle", "Rally" },
+}
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local CoreGui = game:GetService("CoreGui")
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+
+-- ================= AUTO ANTI-AFK (TANPA UI) =================
+pcall(function()
+	LocalPlayer.Idled:Connect(function()
+		if not getgenv().XdanikyRunning then
+			return
+		end
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new(0, 0))
+		end)
+	end)
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning do
+		task.wait(600)
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new(0, 0))
+		end)
+	end
+end)
+
+local ThrowNetRemote = Remotes and Remotes:WaitForChild("ThrowNet", 10)
+local ReelInRemote = Remotes and Remotes:WaitForChild("ReelIn", 10)
+local RebirthRemote = Remotes and Remotes:WaitForChild("RebirthRequest", 10)
+local CollectPadReqRemote = Remotes and Remotes:WaitForChild("CollectPadReq", 10)
+local BuyItemRemote = Remotes and Remotes:WaitForChild("BuyItem", 10)
+local BoatActionRemote = Remotes and Remotes:FindFirstChild("BoatAction")
+local GetDataRemote = Remotes and Remotes:FindFirstChild("GetData")
+local RetentionRemote = Remotes and Remotes:FindFirstChild("Retention")
+local HelperActionRemote = Remotes and Remotes:FindFirstChild("HelperAction")
+local SpearActionRemote = Remotes and Remotes:FindFirstChild("SpearAction")
+local SpearShotRemote = Remotes and Remotes:FindFirstChild("SpearShot")
+local MegEventRemote = Remotes and Remotes:FindFirstChild("MegEvent")
+local RewardsRemote = Remotes and Remotes:FindFirstChild("Rewards")
+local TraitsRemote = Remotes and Remotes:FindFirstChild("Traits")
+local SkillTreeRemote = Remotes and Remotes:FindFirstChild("SkillTree")
+local UpdateLogObj = ReplicatedStorage:FindFirstChild("UpdateLog")
+
+local FishingShared = nil
+pcall(function()
+	FishingShared = require(ReplicatedStorage:WaitForChild("FishingShared"))
+end)
+
+local SkillTreeModule = nil
+pcall(function()
+	local mod = ReplicatedStorage:FindFirstChild("SkillTree")
+	if mod and mod:IsA("ModuleScript") then
+		SkillTreeModule = require(mod)
+	end
+end)
+
+local cachedPlayerData = nil
+local lastThrowClock = 0
+local attemptedCodes = {}
+local activeMegPos = nil
+local activeMegExpireClock = 0
+local skillResetCooldownEndClock = 0
+local lastResetRawText = ""
+local isSpinningNow = false
+
+local function dbg(msg)
+	if Config.DebugLogs then
+		print("[Xdaniky Debug] " .. tostring(msg))
+	end
+end
+
+if MegEventRemote and MegEventRemote:IsA("RemoteEvent") then
+	MegEventRemote.OnClientEvent:Connect(function(...)
+		activeMegExpireClock = os.clock() + 15
+		for _, arg in ipairs({ ... }) do
+			if typeof(arg) == "Vector3" then
+				activeMegPos = arg
+			elseif typeof(arg) == "CFrame" then
+				activeMegPos = arg.Position
+			elseif typeof(arg) == "Instance" then
+				if arg:IsA("BasePart") then
+					activeMegPos = arg.Position
+				elseif arg:IsA("Model") then
+					local pp = arg.PrimaryPart or arg:FindFirstChildWhichIsA("BasePart")
+					if pp then
+						activeMegPos = pp.Position
+					end
+				end
+			elseif type(arg) == "table" then
+				if typeof(arg.Position) == "Vector3" then
+					activeMegPos = arg.Position
+				elseif typeof(arg.pos) == "Vector3" then
+					activeMegPos = arg.pos
+				elseif typeof(arg.cf) == "CFrame" then
+					activeMegPos = arg.cf.Position
+				end
+			end
+		end
+	end)
+end
+
+if Remotes then
+	local cashUpdate = Remotes:FindFirstChild("CashUpdate")
+	if cashUpdate and cashUpdate:IsA("RemoteEvent") then
+		cashUpdate.OnClientEvent:Connect(function(newCash)
+			if cachedPlayerData and type(newCash) == "number" then
+				cachedPlayerData.Cash = newCash
+			end
+		end)
+	end
+
+	local dataUpdate = Remotes:FindFirstChild("DataUpdate")
+	if dataUpdate and dataUpdate:IsA("RemoteEvent") then
+		dataUpdate.OnClientEvent:Connect(function(newData)
+			if type(newData) == "table" then
+				cachedPlayerData = newData
+			end
+		end)
+	end
+end
+
+local function fetchPlayerData(forceRefresh)
+	if forceRefresh or not cachedPlayerData then
+		if GetDataRemote and GetDataRemote:IsA("RemoteFunction") then
+			local ok, data = pcall(function()
+				return GetDataRemote:InvokeServer()
+			end)
+			if ok and type(data) == "table" then
+				cachedPlayerData = data
+			end
+		end
+	end
+	return cachedPlayerData
+end
+
+local function isGuiActuallyShown(obj)
+	local cur = obj
+	while cur and cur ~= game do
+		if cur:IsA("LayerCollector") then
+			if cur.Enabled == false then
+				return false
+			end
+			break
+		elseif cur:IsA("GuiObject") then
+			if cur.Visible == false then
+				return false
+			end
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function fireGuiButton(btn)
+	if not btn or not btn:IsA("GuiButton") or not isGuiActuallyShown(btn) then
+		return false
+	end
+	local fired = false
+	if type(getconnections) == "function" then
+		for _, sigName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
+			local ok, conns = pcall(function()
+				return getconnections(btn[sigName])
+			end)
+			if ok and type(conns) == "table" then
+				for _, conn in ipairs(conns) do
+					pcall(function()
+						conn:Fire()
+						fired = true
+					end)
+				end
+			end
+		end
+	end
+	return fired
+end
+
+-- ================= SKILL TREE & RESET COOLDOWN =================
+local function parseResetTextSeconds(rawText)
+	if type(rawText) ~= "string" or rawText == "" then
+		return nil
+	end
+	local upper = rawText:upper()
+	if not upper:find("RESET") then
+		return nil
+	end
+
+	local hours = tonumber(upper:match("(%d+)%s*H")) or 0
+	local mins = tonumber(upper:match("(%d+)%s*M")) or 0
+	local secs = tonumber(upper:match("(%d+)%s*S")) or 0
+
+	if hours > 0 or mins > 0 or secs > 0 then
+		return (hours * 3600) + (mins * 60) + secs
+	end
+
+	local colonMin, colonSec = upper:match("(%d+):(%d+)")
+	if colonMin and colonSec then
+		return (tonumber(colonMin) or 0) * 60 + (tonumber(colonSec) or 0)
+	end
+
+	if upper:match("^%s*RESET%s*$") then
+		return 0
+	end
+
+	return nil
+end
+
+local function scanResetGuiInRoot(rootObj)
+	if not rootObj then
+		return nil, nil
+	end
+	for _, desc in ipairs(rootObj:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local pathLower = desc:GetFullName():lower()
+			if not pathLower:find("rayfield") and not pathLower:find("xdaniky") then
+				local txt = desc.Text or ""
+				local sec = parseResetTextSeconds(txt)
+				if sec ~= nil then
+					local btn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton")
+					return btn or desc, txt, sec
+				end
+			end
+		end
+	end
+	return nil, nil, nil
+end
+
+local function findResetGuiElement()
+	local guiObj, txt, sec = scanResetGuiInRoot(LocalPlayer:FindFirstChild("PlayerGui"))
+	if guiObj then
+		return guiObj, txt, sec
+	end
+	return scanResetGuiInRoot(CoreGui)
+end
+
+local function syncSkillResetCooldown()
+	local resetGui, rawText, parsedSec = findResetGuiElement()
+	if rawText and rawText ~= "" and parsedSec ~= nil then
+		if rawText ~= lastResetRawText then
+			lastResetRawText = rawText
+			if parsedSec > 0 then
+				skillResetCooldownEndClock = os.clock() + parsedSec
+			else
+				skillResetCooldownEndClock = 0
+			end
+		elseif parsedSec > 0 and skillResetCooldownEndClock <= os.clock() then
+			skillResetCooldownEndClock = os.clock() + parsedSec
+		end
+	end
+
+	local left = math.max(0, math.ceil(skillResetCooldownEndClock - os.clock()))
+	return left <= 0, left, resetGui, rawText
+end
+
+local function formatMinutesLabel(sec)
+	if sec <= 0 then
+		return "Reset Skill Tree: Ready"
+	end
+	local mins = math.max(1, math.ceil(sec / 60))
+	return string.format("Reset Skill Tree: Sisa ~%dm", mins)
+end
+
+local function triggerResetSkillTree()
+	local ready, leftSec, resetGui = syncSkillResetCooldown()
+	if not ready then
+		return false, leftSec
+	end
+
+	local targetRemote = SkillTreeRemote or (Remotes and Remotes:FindFirstChild("SkillTree"))
+	local invokedRemote = false
+
+	if targetRemote then
+		local args
+		if Config.ResetArgMode == 2 then
+			args = { "Reset" }
+		elseif Config.ResetArgMode == 3 then
+			args = { "resetSkills" }
+		else
+			args = { "reset" }
+		end
+
+		local ok = pcall(function()
+			if targetRemote:IsA("RemoteFunction") then
+				targetRemote:InvokeServer(unpack(args))
+			elseif targetRemote:IsA("RemoteEvent") then
+				targetRemote:FireServer(unpack(args))
+			end
+		end)
+		invokedRemote = ok
+	end
+
+	if resetGui and resetGui:IsA("GuiButton") and isGuiActuallyShown(resetGui) then
+		fireGuiButton(resetGui)
+	end
+
+	local defaultCooldown = (SkillTreeModule and tonumber(SkillTreeModule.ResetCooldown)) or 3600
+	skillResetCooldownEndClock = os.clock() + defaultCooldown
+	lastResetRawText = ""
+
+	return invokedRemote, defaultCooldown
+end
+
+local function invokeSkillRemote(skillId)
+	local targetRemote = SkillTreeRemote or (Remotes and Remotes:FindFirstChild("SkillTree"))
+	if not targetRemote then
+		return false
+	end
+
+	local args
+	if Config.SkillArgMode == 2 then
+		args = { skillId }
+	elseif Config.SkillArgMode == 3 then
+		args = { "upgrade", skillId }
+	elseif Config.SkillArgMode == 4 then
+		args = { "learn", skillId }
+	else
+		args = { "buy", skillId }
+	end
+
+	local ok = pcall(function()
+		if targetRemote:IsA("RemoteFunction") then
+			targetRemote:InvokeServer(unpack(args))
+		elseif targetRemote:IsA("RemoteEvent") then
+			targetRemote:FireServer(unpack(args))
+		end
+	end)
+
+	return ok
+end
+
+local function processAutoUpgradeSkillTree()
+	if not Config.AutoUpgradeSkillTree then
+		return
+	end
+
+	local branchName = tostring(Config.SkillTreeBranch or "NET"):upper()
+	local nodeList = BranchNodeOrder[branchName] or {}
+	local targetRemote = SkillTreeRemote or (Remotes and Remotes:FindFirstChild("SkillTree"))
+
+	if #nodeList > 0 and targetRemote then
+		for _, skillId in ipairs(nodeList) do
+			if not Config.AutoUpgradeSkillTree or not getgenv().XdanikyRunning then
+				return
+			end
+
+			local maxLv = 5
+			if SkillTreeModule and type(SkillTreeModule.NodeById) == "table" and SkillTreeModule.NodeById[skillId] then
+				maxLv = tonumber(SkillTreeModule.NodeById[skillId].Max) or 1
+			end
+
+			for _ = 1, maxLv do
+				if not Config.AutoUpgradeSkillTree or not getgenv().XdanikyRunning then
+					return
+				end
+				invokeSkillRemote(skillId)
+				task.wait(0.05)
+			end
+		end
+	end
+
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if not playerGui then
+		return
+	end
+
+	local learnActionBtn = nil
+	for _, btn in ipairs(playerGui:GetDescendants()) do
+		if btn:IsA("GuiButton") and isGuiActuallyShown(btn) then
+			local pathLower = btn:GetFullName():lower()
+			if not pathLower:find("rayfield") then
+				local txt = btn:IsA("TextButton") and btn.Text:upper() or ""
+				for _, lbl in ipairs(btn:GetDescendants()) do
+					if lbl:IsA("TextLabel") and isGuiActuallyShown(lbl) then
+						txt = txt .. " " .. lbl.Text:upper()
+					end
+				end
+				if (txt:find("LEARN") or txt:find("UPGRADE")) and (txt:find("PT") or txt:find("POINT")) then
+					learnActionBtn = btn
+					break
+				end
+			end
+		end
+	end
+
+	if not learnActionBtn then
+		return
+	end
+
+	local branchTokens = {}
+	if branchName == "NET" then
+		branchTokens = { "net" }
+	elseif branchName == "LUCK" then
+		branchTokens = { "luck" }
+	elseif branchName == "FORTUNE" then
+		branchTokens = { "fortune" }
+	elseif branchName == "CREW & DOCK" or branchName == "CREW" or branchName == "DOCK" then
+		branchTokens = { "crew", "dock" }
+	end
+
+	local branchNodes = {}
+	for _, candidate in ipairs(playerGui:GetDescendants()) do
+		if candidate:IsA("GuiButton") and isGuiActuallyShown(candidate) and candidate ~= learnActionBtn then
+			local cPath = candidate:GetFullName():lower()
+			if not cPath:find("rayfield") and candidate.AbsoluteSize.X >= 28 and candidate.AbsoluteSize.Y >= 28 then
+				local matchesBranch = false
+				for _, tok in ipairs(branchTokens) do
+					if cPath:find(tok, 1, true) then
+						matchesBranch = true
+						break
+					end
+				end
+
+				if matchesBranch then
+					local hasLockOrMax = false
+					for _, desc in ipairs(candidate:GetDescendants()) do
+						if desc:IsA("ImageLabel") and isGuiActuallyShown(desc) and desc.Name:lower():find("lock") then
+							hasLockOrMax = true
+							break
+						elseif desc:IsA("TextLabel") and isGuiActuallyShown(desc) and desc.Text:upper():find("MAX") then
+							hasLockOrMax = true
+							break
+						end
+					end
+
+					if not hasLockOrMax then
+						local cy = candidate.AbsolutePosition.Y + (candidate.AbsoluteSize.Y * 0.5)
+						table.insert(branchNodes, { btn = candidate, y = cy })
+					end
+				end
+			end
+		end
+	end
+
+	table.sort(branchNodes, function(a, b)
+		return a.y > b.y
+	end)
+
+	for _, nodeEntry in ipairs(branchNodes) do
+		if not Config.AutoUpgradeSkillTree or not getgenv().XdanikyRunning then
+			return
+		end
+		fireGuiButton(nodeEntry.btn)
+		task.wait(0.06)
+		fireGuiButton(learnActionBtn)
+		task.wait(0.08)
+	end
+end
+
+-- ================= SPIN + QUEST/CONTRACT & PASS =================
+local function triggerAutoSpin()
+	if isSpinningNow then
+		return
+	end
+	isSpinningNow = true
+
+	local okSpin, spinRes = pcall(function()
+		local rem = RetentionRemote or (Remotes and Remotes:FindFirstChild("Retention"))
+		if rem and rem:IsA("RemoteFunction") then
+			return rem:InvokeServer("spin")
+		elseif rem and rem:IsA("RemoteEvent") then
+			rem:FireServer("spin")
+			return { ok = true }
+		end
+	end)
+
+	dbg("Spin invoke ok=" .. tostring(okSpin) .. " res=" .. tostring(type(spinRes) == "table" and spinRes.ok or spinRes))
+
+	if okSpin and type(spinRes) == "table" and spinRes.ok then
+		task.wait(Config.SpinAnimDelay)
+		pcall(function()
+			local rem = RetentionRemote or (Remotes and Remotes:FindFirstChild("Retention"))
+			if rem and rem:IsA("RemoteFunction") then
+				rem:InvokeServer("claim")
+			elseif rem and rem:IsA("RemoteEvent") then
+				rem:FireServer("claim")
+			end
+		end)
+		dbg("Spin reward claimed")
+	end
+
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if playerGui then
+		for _, gui in ipairs(playerGui:GetDescendants()) do
+			if isGuiActuallyShown(gui) and (gui:IsA("TextButton") or gui:IsA("TextLabel")) then
+				local cleanText = gui.Text:upper():gsub("%s+", "")
+				if cleanText == "SPIN!" or cleanText == "SPIN" then
+					local targetBtn = gui:IsA("GuiButton") and gui or gui:FindFirstAncestorWhichIsA("GuiButton")
+					if targetBtn and isGuiActuallyShown(targetBtn) then
+						fireGuiButton(targetBtn)
+					end
+				end
+			end
+		end
+	end
+
+	isSpinningNow = false
+end
+
+local function processAutoClaimContractsPassAndSpin()
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if playerGui then
+		for _, gui in ipairs(playerGui:GetDescendants()) do
+			if gui:IsA("GuiButton") and isGuiActuallyShown(gui) then
+				local fullLower = gui:GetFullName():lower()
+				local nameLower = gui.Name:lower()
+				local btnTextUpper = gui:IsA("TextButton") and gui.Text:upper() or ""
+				for _, lbl in ipairs(gui:GetDescendants()) do
+					if lbl:IsA("TextLabel") and isGuiActuallyShown(lbl) then
+						btnTextUpper = btnTextUpper .. " " .. lbl.Text:upper()
+					end
+				end
+
+				local isForbidden = fullLower:find("rebirth") or fullLower:find("reset") or fullLower:find("code")
+					or fullLower:find("reward") or fullLower:find("gift") or fullLower:find("showcase")
+					or nameLower:find("rebirth") or nameLower:find("reset") or nameLower:find("code")
+					or nameLower:find("reward") or nameLower:find("gift")
+					or btnTextUpper:find("REBIRTH") or btnTextUpper:find("RESET")
+					or btnTextUpper:find("SHOWCASE") or btnTextUpper:find("ROBUX")
+
+				if not isForbidden then
+					local isQuestPassOrSpin = fullLower:find("quest") or fullLower:find("contract") or fullLower:find("pass")
+						or fullLower:find("spin") or fullLower:find("wheel") or fullLower:find("lucky")
+						or nameLower:find("quest") or nameLower:find("contract") or nameLower:find("pass")
+						or nameLower:find("spin") or nameLower:find("wheel")
+					if isQuestPassOrSpin and (btnTextUpper:find("CLAIM") or btnTextUpper:find("SPIN") or nameLower:find("claim")) then
+						fireGuiButton(gui)
+					end
+				end
+			end
+		end
+	end
+
+	if Remotes then
+		for _, rem in ipairs(Remotes:GetDescendants()) do
+			if rem:IsA("RemoteEvent") or rem:IsA("RemoteFunction") then
+				local n = rem.Name:lower()
+				local isSafeQuestPass = (n:find("pass") or n:find("quest") or n:find("contract"))
+					and not n:find("rebirth")
+					and not n:find("reset")
+					and not n:find("code")
+
+				if isSafeQuestPass then
+					pcall(function()
+						if rem:IsA("RemoteFunction") then
+							rem:InvokeServer("ClaimAll")
+							rem:InvokeServer("claim")
+						elseif rem:IsA("RemoteEvent") then
+							rem:FireServer("ClaimAll")
+							rem:FireServer("claim")
+						end
+					end)
+				end
+			end
+		end
+	end
+
+	triggerAutoSpin()
+end
+
+-- ================= CLAIM GIFT & REDEEM CODES =================
+local function processAutoClaimGift()
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+
+	if playerGui then
+		for _, gui in ipairs(playerGui:GetDescendants()) do
+			if gui:IsA("TextLabel") and isGuiActuallyShown(gui) then
+				local clean = gui.Text:upper():gsub("%s+", "")
+				if clean == "OPEN!" or clean == "OPEN" then
+					local btn = gui:FindFirstAncestorWhichIsA("GuiButton")
+					if btn then
+						fireGuiButton(btn)
+						task.wait(0.25)
+					end
+				end
+			end
+		end
+
+		for _, gui in ipairs(playerGui:GetDescendants()) do
+			if gui:IsA("GuiButton") and isGuiActuallyShown(gui) then
+				local fullLower = gui:GetFullName():lower()
+				local nameLower = gui.Name:lower()
+				local isRewardUi = fullLower:find("reward") or fullLower:find("gift") or nameLower:find("reward") or nameLower:find("gift")
+				if isRewardUi then
+					local btnText = gui:IsA("TextButton") and gui.Text:upper() or ""
+					for _, child in ipairs(gui:GetDescendants()) do
+						if child:IsA("TextLabel") and isGuiActuallyShown(child) then
+							btnText = btnText .. " " .. child.Text:upper()
+						end
+					end
+					if btnText:find("CLAIM") or btnText:find("OPEN") or btnText:find("READY") or nameLower:find("claim") then
+						fireGuiButton(gui)
+					end
+				end
+			end
+		end
+	end
+
+	if RewardsRemote then
+		for slot = 1, 12 do
+			if not Config.AutoClaimGift then
+				return
+			end
+			pcall(function()
+				if RewardsRemote:IsA("RemoteFunction") then
+					RewardsRemote:InvokeServer("claim", slot)
+				elseif RewardsRemote:IsA("RemoteEvent") then
+					RewardsRemote:FireServer("claim", slot)
+				end
+			end)
+		end
+
+		for _, actionName in ipairs({ "claim", "Claim", "ClaimAll", "claimAll" }) do
+			pcall(function()
+				if RewardsRemote:IsA("RemoteFunction") then
+					RewardsRemote:InvokeServer(actionName)
+				elseif RewardsRemote:IsA("RemoteEvent") then
+					RewardsRemote:FireServer(actionName)
+				end
+			end)
+		end
+	end
+end
+
+local function extractCodesFromText(text, outList)
+	if type(text) ~= "string" or text == "" then
+		return
+	end
+	for found in text:gmatch("[Cc][Oo][Dd][Ee]%s*[:%-=]%s*([%w_]+)") do
+		if #found >= 3 and #found <= 24 then
+			table.insert(outList, found:upper())
+		end
+	end
+	for found in text:gmatch("[Uu][Ss][Ee]%s+[Cc][Oo][Dd][Ee]%s+([%w_]+)") do
+		if #found >= 3 and #found <= 24 then
+			table.insert(outList, found:upper())
+		end
+	end
+end
+
+local function scanTableForCodes(tbl, outList, depth)
+	if type(tbl) ~= "table" or (depth or 0) > 5 then
+		return
+	end
+	for k, v in pairs(tbl) do
+		if type(k) == "string" and k:lower():find("code") and type(v) == "string" and #v >= 3 and #v <= 24 then
+			table.insert(outList, v:upper())
+		elseif type(v) == "string" then
+			extractCodesFromText(v, outList)
+		elseif type(v) == "table" then
+			scanTableForCodes(v, outList, (depth or 0) + 1)
+		end
+	end
+end
+
+local function autoRedeemAllCodes()
+	dbg("Mulai proses Auto Redeem Codes...")
+
+	local codesToTry = {
+		"UNBOUND", "RELEASE", "LAUNCH", "WELCOME", "FISHING", "NETAFISH",
+		"UPDATE1", "UPDATE2", "UPDATE3", "UPDATE4", "UPDATE5",
+		"UPDATE6", "UPDATE7", "UPDATE8", "UPDATE9", "UPDATE10", "UPDATE11",
+		"UPDATE12", "UPDATE15", "UPDATE20", "PIRATE", "PIRATES", "MEGALODON",
+		"LUCKY", "FORTUNE", "CREW", "BOAT", "SPEAR", "FREE", "GIFT",
+		"1KLIKES", "2KLIKES", "5KLIKES", "10KLIKES", "25KLIKES", "50KLIKES",
+		"100KLIKES", "SORRY", "BUGFIX", "FISHERMAN", "TURBO", "CASH",
+		"NETAFISH1", "NETAFISH2", "NEWUPDATE", "SECRET"
+	}
+
+	local logTarget = UpdateLogObj or ReplicatedStorage:FindFirstChild("UpdateLog")
+	if logTarget then
+		local items = { logTarget }
+		for _, desc in ipairs(logTarget:GetDescendants()) do
+			table.insert(items, desc)
+		end
+
+		for _, item in ipairs(items) do
+			pcall(function()
+				for _, attrVal in pairs(item:GetAttributes()) do
+					if type(attrVal) == "string" then
+						extractCodesFromText(attrVal, codesToTry)
+					end
+				end
+				if item:IsA("StringValue") then
+					extractCodesFromText(item.Value, codesToTry)
+				elseif item:IsA("ModuleScript") then
+					local reqOk, modData = pcall(require, item)
+					if reqOk then
+						if type(modData) == "string" then
+							extractCodesFromText(modData, codesToTry)
+						elseif type(modData) == "table" then
+							scanTableForCodes(modData, codesToTry, 0)
+						end
+					end
+				end
+			end)
+		end
+	end
+
+	local codeRemotes = {}
+	if RewardsRemote then
+		table.insert(codeRemotes, RewardsRemote)
+	end
+	for _, container in ipairs({ Remotes, ReplicatedStorage }) do
+		if container then
+			for _, rem in ipairs(container:GetDescendants()) do
+				if rem:IsA("RemoteFunction") or rem:IsA("RemoteEvent") then
+					local n = rem.Name:lower()
+					if (n:find("code") or n:find("redeem") or n:find("promo") or n:find("reward")) and not table.find(codeRemotes, rem) then
+						table.insert(codeRemotes, rem)
+					end
+				end
+			end
+		end
+	end
+
+	dbg("Jumlah remote kandidat kode: " .. tostring(#codeRemotes))
+
+	for _, rawCode in ipairs(codesToTry) do
+		if not getgenv().XdanikyRunning or not Config.AutoRedeemCodes then
+			dbg("Auto Redeem dihentikan.")
+			return
+		end
+
+		local code = tostring(rawCode):upper():gsub("%s+", "")
+		if code ~= "" and not attemptedCodes[code] then
+			local redeemedSuccess = false
+
+			for _, rem in ipairs(codeRemotes) do
+				local ok, resp = pcall(function()
+					if rem:IsA("RemoteFunction") then
+						return rem:InvokeServer("redeem", code)
+					elseif rem:IsA("RemoteEvent") then
+						rem:FireServer("redeem", code)
+						return { ok = true }
+					end
+				end)
+
+				if ok and type(resp) == "table" then
+					dbg(("Code %s via %s -> ok=%s | msg=%s"):format(code, rem.Name, tostring(resp.ok), tostring(resp.msg or "")))
+					if resp.ok then
+						redeemedSuccess = true
+						break
+					end
+				elseif ok and resp ~= nil then
+					dbg(("Code %s via %s -> resp=%s"):format(code, rem.Name, tostring(resp)))
+				end
+			end
+
+			if redeemedSuccess then
+				attemptedCodes[code] = true
+			end
+
+			task.wait(0.25)
+		end
+	end
+
+	dbg("Selesai 1 putaran Auto Redeem Codes.")
+end
+
+-- ================= TRAITS, UPGRADES & FARM =================
+local function processAutoRollAndEquipTraits()
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+
+	if Config.AutoRollTraits then
+		local rolledViaGui = false
+		if playerGui then
+			for _, gui in ipairs(playerGui:GetDescendants()) do
+				if gui:IsA("GuiButton") and isGuiActuallyShown(gui) then
+					local btnText = gui:IsA("TextButton") and gui.Text:upper() or ""
+					for _, lbl in ipairs(gui:GetDescendants()) do
+						if lbl:IsA("TextLabel") and isGuiActuallyShown(lbl) then
+							btnText = btnText .. " " .. lbl.Text:upper()
+						end
+					end
+					if btnText:find("ROLL 10X") or btnText:match("^%s*ROLL%s*$") or btnText:find("1 ROLL") then
+						if fireGuiButton(gui) then
+							rolledViaGui = true
+							break
+						end
+					end
+				end
+			end
+		end
+
+		if not rolledViaGui and TraitsRemote then
+			pcall(function()
+				if TraitsRemote:IsA("RemoteFunction") then
+					TraitsRemote:InvokeServer("roll")
+					TraitsRemote:InvokeServer("Roll")
+				elseif TraitsRemote:IsA("RemoteEvent") then
+					TraitsRemote:FireServer("roll")
+					TraitsRemote:FireServer("Roll")
+				end
+			end)
+		end
+	end
+
+	if Config.AutoEquipBestTrait and playerGui then
+		local bestCandidate = nil
+		local bestMult = -math.huge
+
+		for _, gui in ipairs(playerGui:GetDescendants()) do
+			if gui:IsA("GuiButton") and isGuiActuallyShown(gui) then
+				local fullLower = gui:GetFullName():lower()
+				if fullLower:find("trait") and not fullLower:find("rayfield") then
+					local hasLock = false
+					local multVal = nil
+
+					for _, desc in ipairs(gui:GetDescendants()) do
+						if desc:IsA("ImageLabel") and isGuiActuallyShown(desc) and desc.Name:lower():find("lock") then
+							hasLock = true
+							break
+						elseif desc:IsA("TextLabel") and isGuiActuallyShown(desc) then
+							local m = desc.Text:match("[xX](%d+%.?%d*)")
+							if m then
+								local num = tonumber(m)
+								if num and (not multVal or num > multVal) then
+									multVal = num
+								end
+							end
+						end
+					end
+
+					if not hasLock and multVal and multVal > bestMult then
+						bestMult = multVal
+						bestCandidate = gui
+					end
+				end
+			end
+		end
+
+		if bestCandidate then
+			fireGuiButton(bestCandidate)
+		end
+	end
+end
+
+local function processAutoUpgradeBoat()
+	if not Config.AutoUpgradeBoat or not BoatActionRemote or not FishingShared then
+		return
+	end
+
+	local boatCfg = FishingShared.Boat
+	if type(boatCfg) ~= "table" or type(boatCfg.Hulls) ~= "table" or type(boatCfg.Upgrades) ~= "table" then
+		return
+	end
+
+	local data = fetchPlayerData(true)
+	if type(data) ~= "table" then
+		return
+	end
+
+	local cash = tonumber(data.Cash) or 0
+	local rebirths = tonumber(data.Rebirths) or 0
+	local boatData = type(data.Boat) == "table" and data.Boat or {}
+	local hullLv = tonumber(boatData.Hull) or 0
+
+	while Config.AutoUpgradeBoat and getgenv().XdanikyRunning do
+		local nextHull = boatCfg.Hulls[hullLv + 1]
+		if not nextHull then
+			break
+		end
+
+		local reqRebirth = tonumber(nextHull.Rebirth) or 0
+		local cost = tonumber(nextHull.Cost) or math.huge
+
+		if rebirths < reqRebirth or cash < cost then
+			break
+		end
+
+		local okInvoke, resp = pcall(function()
+			if BoatActionRemote:IsA("RemoteFunction") then
+				return BoatActionRemote:InvokeServer("buy", "Hull")
+			elseif BoatActionRemote:IsA("RemoteEvent") then
+				BoatActionRemote:FireServer("buy", "Hull")
+				return { ok = true }
+			end
+		end)
+
+		if okInvoke and (type(resp) ~= "table" or resp.ok ~= false) then
+			cash = math.max(0, cash - cost)
+			hullLv = hullLv + 1
+			data.Cash = cash
+			if type(resp) == "table" and type(resp.boat) == "table" then
+				boatData = resp.boat
+				hullLv = tonumber(boatData.Hull) or hullLv
+			else
+				boatData.Hull = hullLv
+			end
+			data.Boat = boatData
+			task.wait(0.2)
+		else
+			break
+		end
+	end
+
+	if hullLv <= 0 or not Config.AutoUpgradeBoat then
+		return
+	end
+
+	local maxHullUpgradeLv = type(FishingShared.BoatMaxLevel) == "function" and (tonumber(FishingShared.BoatMaxLevel(hullLv)) or tonumber(boatCfg.MaxLevel) or math.huge) or (tonumber(boatCfg.MaxLevel) or math.huge)
+
+	for _, upg in ipairs(boatCfg.Upgrades) do
+		if not Config.AutoUpgradeBoat or not getgenv().XdanikyRunning then
+			return
+		end
+
+		local nextHull = boatCfg.Hulls[hullLv + 1]
+		if nextHull and rebirths >= (tonumber(nextHull.Rebirth) or 0) and cash >= (tonumber(nextHull.Cost) or math.huge) then
+			break
+		end
+
+		if upg and upg.Id then
+			local curLv = tonumber(boatData[upg.Id]) or 0
+			local maxLv = upg.Extra and (tonumber(upg.Max) or maxHullUpgradeLv) or math.min(maxHullUpgradeLv, tonumber(upg.Max) or maxHullUpgradeLv)
+
+			local canUpgrade = (curLv < maxLv)
+			if canUpgrade and upg.Extra and type(FishingShared.ExtraOk) == "function" then
+				local okExtra, extraAllowed = pcall(FishingShared.ExtraOk, data, upg, curLv + 1)
+				canUpgrade = okExtra and (extraAllowed == true)
+			end
+
+			if canUpgrade and type(FishingShared.BoatCost) == "function" then
+				local okCost, upgCost = pcall(FishingShared.BoatCost, upg.Id, curLv)
+				if okCost and type(upgCost) == "number" and cash >= upgCost then
+					local okInvoke, resp = pcall(function()
+						if BoatActionRemote:IsA("RemoteFunction") then
+							return BoatActionRemote:InvokeServer("buy", upg.Id)
+						elseif BoatActionRemote:IsA("RemoteEvent") then
+							BoatActionRemote:FireServer("buy", upg.Id)
+							return { ok = true }
+						end
+					end)
+
+					if okInvoke and (type(resp) ~= "table" or resp.ok ~= false) then
+						cash = math.max(0, cash - upgCost)
+						data.Cash = cash
+						if type(resp) == "table" and type(resp.boat) == "table" then
+							boatData = resp.boat
+						else
+							boatData[upg.Id] = curLv + 1
+						end
+						data.Boat = boatData
+						task.wait(0.15)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function processAutoUpgradeHelper()
+	if not HelperActionRemote or not FishingShared then
+		return
+	end
+
+	local data = fetchPlayerData(true)
+	if not data then
+		return
+	end
+
+	local helperUpgrades = FishingShared.Helper and FishingShared.Helper.Upgrades
+	if type(helperUpgrades) ~= "table" then
+		return
+	end
+
+	local cash = tonumber(data.Cash) or 0
+	local helperData = data.Helper or {}
+
+	for _, upg in ipairs(helperUpgrades) do
+		if not Config.AutoUpgradeHelper then
+			return
+		end
+		if upg and upg.Id then
+			local currentLv = tonumber(helperData[upg.Id]) or 0
+			local maxLv = tonumber(upg.Max) or math.huge
+
+			if currentLv < maxLv then
+				local levelOk = true
+				if type(FishingShared.HelperLevelOk) == "function" then
+					local okCheck, res = pcall(FishingShared.HelperLevelOk, data, upg, currentLv + 1)
+					levelOk = okCheck and (res == true)
+				end
+
+				if levelOk and type(FishingShared.HelperCost) == "function" then
+					local okCost, cost = pcall(FishingShared.HelperCost, upg.Id, currentLv)
+					if okCost and type(cost) == "number" and cash >= cost then
+						local okInvoke, resp = pcall(function()
+							if HelperActionRemote:IsA("RemoteFunction") then
+								return HelperActionRemote:InvokeServer("buy", upg.Id)
+							elseif HelperActionRemote:IsA("RemoteEvent") then
+								HelperActionRemote:FireServer("buy", upg.Id)
+								return { ok = true }
+							end
+						end)
+
+						if okInvoke and (type(resp) ~= "table" or resp.ok ~= false) then
+							cash = cash - cost
+							data.Cash = cash
+							helperData[upg.Id] = (type(resp) == "table" and type(resp.helper) == "table" and resp.helper[upg.Id]) or (currentLv + 1)
+							data.Helper = helperData
+							task.wait(0.2)
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local function processAutoUpgradeSpear()
+	if not SpearActionRemote or not FishingShared then
+		return
+	end
+
+	local data = fetchPlayerData(true)
+	if not data then
+		return
+	end
+
+	local spearContainer = FishingShared.Spear or FishingShared.SpearGun
+	local spearUpgrades = spearContainer and spearContainer.Upgrades
+	if type(spearUpgrades) ~= "table" then
+		return
+	end
+
+	local cash = tonumber(data.Cash) or 0
+	local spearData = data.Spear or data.SpearGun or {}
+
+	local levelOkFn = FishingShared.SpearLevelOk or FishingShared.SpearGunLevelOk
+	local costFn = FishingShared.SpearCost or FishingShared.SpearGunCost
+
+	for _, upg in ipairs(spearUpgrades) do
+		if not Config.AutoUpgradeSpear then
+			return
+		end
+		if upg and upg.Id then
+			local currentLv = tonumber(spearData[upg.Id]) or 0
+			local maxLv = tonumber(upg.Max) or math.huge
+
+			if currentLv < maxLv then
+				local levelOk = true
+				if type(levelOkFn) == "function" then
+					local okCheck, res = pcall(levelOkFn, data, upg, currentLv + 1)
+					levelOk = okCheck and (res == true)
+				end
+
+				if levelOk and type(costFn) == "function" then
+					local okCost, cost = pcall(costFn, upg.Id, currentLv)
+					if okCost and type(cost) == "number" and cash >= cost then
+						local okInvoke, resp = pcall(function()
+							if SpearActionRemote:IsA("RemoteFunction") then
+								return SpearActionRemote:InvokeServer("buy", upg.Id)
+							elseif SpearActionRemote:IsA("RemoteEvent") then
+								SpearActionRemote:FireServer("buy", upg.Id)
+								return { ok = true }
+							end
+						end)
+
+						if okInvoke and (type(resp) ~= "table" or resp.ok ~= false) then
+							cash = cash - cost
+							data.Cash = cash
+							local updatedTable = type(resp) == "table" and (resp.spear or resp.spearGun or resp.Spear)
+							spearData[upg.Id] = (type(updatedTable) == "table" and updatedTable[upg.Id]) or (currentLv + 1)
+							data.Spear = spearData
+							task.wait(0.2)
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local function getOwnBase()
+	local map = workspace:FindFirstChild("Map")
+	local bases = map and map:FindFirstChild("Bases")
+	if not bases then
+		return nil
+	end
+	for _, base in ipairs(bases:GetChildren()) do
+		if base:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
+			return base
+		end
+	end
+	return nil
+end
+
+local function findMegalodonPosition()
+	if activeMegPos and os.clock() < activeMegExpireClock then
+		return activeMegPos
+	end
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		local nameLower = obj.Name:lower()
+		if nameLower:find("megalodon") or nameLower:find("meg") then
+			if obj:IsA("BasePart") then
+				return obj.Position
+			elseif obj:IsA("Model") then
+				local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+				if pp then
+					return pp.Position
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function processAutoSpearShoot()
+	if not SpearShotRemote then
+		return
+	end
+
+	local base = getOwnBase()
+	local spearModel = base and base:FindFirstChild("SpearGun")
+
+	if spearModel then
+		local nextIn = spearModel:GetAttribute("NextIn") or spearModel:GetAttribute("Cooldown")
+		if type(nextIn) == "number" and nextIn > 0 then
+			return
+		end
+	end
+
+	local targetPos = findMegalodonPosition()
+
+	if not targetPos and spearModel then
+		local pp = spearModel.PrimaryPart or spearModel:FindFirstChildWhichIsA("BasePart")
+		if pp then
+			targetPos = pp.Position + (pp.CFrame.LookVector * 35) + Vector3.new(0, -4, 0)
+		end
+	end
+
+	if not targetPos and base then
+		local side = tonumber(base:GetAttribute("Side")) or 1
+		local bp = base.PrimaryPart or base:FindFirstChildWhichIsA("BasePart")
+		local zPos = bp and bp.Position.Z or 0
+		targetPos = Vector3.new(side * 25, -5, zPos - 20)
+	end
+
+	pcall(function()
+		if SpearShotRemote:IsA("RemoteFunction") then
+			if targetPos then
+				SpearShotRemote:InvokeServer(targetPos)
+			else
+				SpearShotRemote:InvokeServer()
+			end
+		elseif SpearShotRemote:IsA("RemoteEvent") then
+			if targetPos then
+				SpearShotRemote:FireServer(targetPos)
+			else
+				SpearShotRemote:FireServer()
+			end
+		end
+	end)
+end
+
+local function getNetCounts(base)
+	local currentCount, maxCount = nil, nil
+
+	if base then
+		local attrNames = { "NetCount", "FishCount", "CaughtCount", "CurrentFish", "NetLoad" }
+		for _, attr in ipairs(attrNames) do
+			local val = base:GetAttribute(attr)
+			if type(val) == "number" then
+				currentCount = val
+				break
+			end
+		end
+
+		local capAttrs = { "NetCapacity", "MaxCapacity", "MaxFish", "Capacity" }
+		for _, attr in ipairs(capAttrs) do
+			local val = base:GetAttribute(attr)
+			if type(val) == "number" then
+				maxCount = val
+				break
+			end
+		end
+
+		for _, desc in ipairs(base:GetDescendants()) do
+			if currentCount == nil then
+				local c = desc:GetAttribute("NetCount") or desc:GetAttribute("FishCount") or desc:GetAttribute("CaughtCount")
+				if type(c) == "number" then
+					currentCount = c
+				end
+			end
+			if maxCount == nil then
+				local m = desc:GetAttribute("NetCapacity") or desc:GetAttribute("MaxCapacity") or desc:GetAttribute("Capacity")
+				if type(m) == "number" then
+					maxCount = m
+				end
+			end
+		end
+	end
+
+	if currentCount == nil or maxCount == nil then
+		local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+		if playerGui then
+			for _, gui in ipairs(playerGui:GetDescendants()) do
+				if gui:IsA("TextLabel") and isGuiActuallyShown(gui) and gui.Text:upper():find("NET SPACE") then
+					local container = gui.Parent
+					if container then
+						for _, sibling in ipairs(container:GetDescendants()) do
+							if sibling:IsA("TextLabel") and isGuiActuallyShown(sibling) then
+								local txt = sibling.Text
+								if not txt:find("%$") and not txt:lower():find("/s") then
+									local a, b = txt:match("^%s*(%d+)%s*/%s*(%d+)%s*$")
+									if a and b then
+										currentCount = tonumber(a)
+										maxCount = tonumber(b)
+										break
+									end
+								end
+							end
+						end
+					end
+					if currentCount and maxCount then
+						break
+					end
+				end
+			end
+		end
+	end
+
+	if maxCount == nil and FishingShared then
+		local data = cachedPlayerData
+		if type(FishingShared.NetCapacity) == "function" and data then
+			local okCap, cap = pcall(FishingShared.NetCapacity, data)
+			if okCap and type(cap) == "number" then
+				maxCount = cap
+			end
+		end
+		if maxCount == nil and type(FishingShared.Nets) == "table" and data then
+			local netInfo = FishingShared.Nets[data.NetTier or 1]
+			if netInfo and type(netInfo.Capacity) == "number" then
+				maxCount = netInfo.Capacity
+			end
+		end
+	end
+
+	return currentCount, maxCount
+end
+
+local function isNetFull(base)
+	if not Config.ReelOnlyWhenFull then
+		return true
+	end
+
+	if (os.clock() - lastThrowClock) < 2.5 then
+		return false
+	end
+
+	local currentCount, maxCount = getNetCounts(base)
+	if type(currentCount) == "number" and type(maxCount) == "number" and maxCount > 0 then
+		return currentCount >= maxCount
+	end
+
+	return false
+end
+
+local function processAutoUpgrade()
+	if not BuyItemRemote or not FishingShared then
+		return
+	end
+
+	local data = fetchPlayerData(true)
+	if not data then
+		return
+	end
+
+	local cash = tonumber(data.Cash) or 0
+	local upgradesData = data.Upgrades or {}
+
+	if type(FishingShared.Upgrades) == "table" then
+		for _, upg in ipairs(FishingShared.Upgrades) do
+			if not Config.AutoUpgrade then
+				return
+			end
+			if upg and not upg.Hidden and upg.Id then
+				local currentLv = tonumber(upgradesData[upg.Id]) or 0
+				local maxLv = tonumber(upg.Max) or math.huge
+				if currentLv < maxLv then
+					local levelOk = true
+					if type(FishingShared.UpgradeLevelOk) == "function" then
+						local okCheck, res = pcall(FishingShared.UpgradeLevelOk, data, upg, currentLv + 1)
+						levelOk = okCheck and (res == true)
+					end
+
+					if levelOk and type(FishingShared.UpgradeCost) == "function" then
+						local okCost, cost = pcall(FishingShared.UpgradeCost, upg.Id, currentLv)
+						if okCost and type(cost) == "number" and cash >= cost then
+							BuyItemRemote:FireServer("Upgrade", upg.Id)
+							cash = cash - cost
+							upgradesData[upg.Id] = currentLv + 1
+							task.wait(0.15)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if type(FishingShared.Nets) == "table" then
+		local currentTier = tonumber(data.NetTier) or 1
+		local nextTier = currentTier + 1
+		local nextNet = FishingShared.Nets[nextTier]
+		if nextNet and type(nextNet.Cost) == "number" then
+			local netOk = true
+			if type(FishingShared.NetRebirthOk) == "function" then
+				local okNet, resNet = pcall(FishingShared.NetRebirthOk, data, nextTier)
+				netOk = okNet and (resNet == true)
+			end
+
+			if netOk and cash >= nextNet.Cost then
+				BuyItemRemote:FireServer("Net", nextTier)
+				cash = cash - nextNet.Cost
+				data.NetTier = nextTier
+				task.wait(0.15)
+			end
+		end
+	end
+end
+
+local function isUnlockedPad(pedestal)
+	if not pedestal then
+		return false
+	end
+	if pedestal:GetAttribute("Locked") == true or pedestal:GetAttribute("IsLocked") == true then
+		return false
+	end
+	local nameLower = pedestal.Name:lower()
+	if nameLower:find("showcase") or nameLower:find("lock") or nameLower:find("gamepass") then
+		return false
+	end
+	for _, desc in ipairs(pedestal:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local txt = desc.Text:lower()
+			if txt:find("showcase") or txt:find("unlock") or txt:find("buy") or txt:find("robux") then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function findPadPart(pedestal)
+	if not pedestal then
+		return nil
+	end
+	local direct = pedestal:FindFirstChild("Collect") or pedestal:FindFirstChild("Pad") or pedestal:FindFirstChild("CollectPad")
+	if direct and direct:IsA("BasePart") then
+		return direct
+	end
+	if direct and direct:IsA("Model") then
+		return direct.PrimaryPart or direct:FindFirstChildWhichIsA("BasePart")
+	end
+	for _, desc in ipairs(pedestal:GetDescendants()) do
+		if desc:IsA("BasePart") and (desc.Name:lower():find("collect") or desc.Name:lower():find("pad")) then
+			return desc
+		end
+	end
+	return nil
+end
+
+local function stabilizeCharacter(character)
+	if not character then
+		return
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if humanoid then
+		humanoid.PlatformStand = false
+		humanoid.Sit = false
+		local state = humanoid:GetState()
+		if state == Enum.HumanoidStateType.Ragdoll or state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Physics then
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
+	end
+	if hrp then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+local function setUiVisibility(visible)
+	Config.MenuVisible = visible
+	for _, parent in ipairs({ CoreGui, LocalPlayer:FindFirstChild("PlayerGui") }) do
+		if parent then
+			for _, gui in ipairs(parent:GetChildren()) do
+				if gui:IsA("ScreenGui") and (gui.Name:find("Rayfield") or gui:FindFirstChild("Main")) then
+					gui.Enabled = visible
+					local mainFrame = gui:FindFirstChild("Main")
+					if mainFrame and mainFrame:IsA("GuiObject") then
+						mainFrame.Visible = visible
+					end
+				end
+			end
+		end
+	end
+end
+
+local FarmTab = Window:CreateTab("Auto Farm", 4483362458)
+local UpgradeTab = Window:CreateTab("Auto Upgrade", 4483362458)
+local SkillRebirthTab = Window:CreateTab("Skill Tree & Rebirth", 4483362458)
+local ClaimTab = Window:CreateTab("Auto Claim", 4483362458)
+local SettingsTab = Window:CreateTab("UI Settings", 4483362458)
+
+FarmTab:CreateSection("Fishing & Net")
+
+FarmTab:CreateToggle({
+	Name = "Auto Throw & Auto Reel",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoFishing = v
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Tarik Hanya Saat Net Full",
+	CurrentValue = true,
+	Callback = function(v)
+		Config.ReelOnlyWhenFull = v
+	end,
+})
+
+local NetStatusLabel = FarmTab:CreateLabel("Net Space: - / -")
+
+FarmTab:CreateToggle({
+	Name = "Auto Shoot SpearGun",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoSpearShoot = v
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Auto Equip Best Fish",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoEquipBest = v
+	end,
+})
+
+FarmTab:CreateSection("Base Collect")
+
+FarmTab:CreateToggle({
+	Name = "Auto Collect Pedestals (Unlocked Only)",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoCollectPad = v
+	end,
+})
+
+UpgradeTab:CreateSection("Main Upgrades & Net")
+
+UpgradeTab:CreateToggle({
+	Name = "Auto Upgrade",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoUpgrade = v
+	end,
+})
+
+UpgradeTab:CreateSection("Boat (Prioritas Beli Boat Dulu)")
+
+UpgradeTab:CreateToggle({
+	Name = "Auto Buy & Upgrade Boat",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoUpgradeBoat = v
+	end,
+})
+
+UpgradeTab:CreateSection("Helpers & Equipment")
+
+UpgradeTab:CreateToggle({
+	Name = "Auto Upgrade Fisherman",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoUpgradeHelper = v
+	end,
+})
+
+UpgradeTab:CreateToggle({
+	Name = "Auto Upgrade SpearGun",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoUpgradeSpear = v
+	end,
+})
+
+-- Menu Terpisah: Skill Tree & Rebirth
+SkillRebirthTab:CreateSection("Skill Tree & Reset (Cooldown 1 Jam)")
+
+SkillRebirthTab:CreateDropdown({
+	Name = "Pilih Jalur Skill Tree",
+	Options = { "NET", "LUCK", "FORTUNE", "CREW & DOCK" },
+	CurrentOption = { "NET" },
+	MultipleOptions = false,
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then
+			Config.SkillTreeBranch = tostring(chosen):upper()
+		end
+	end,
+})
+
+SkillRebirthTab:CreateToggle({
+	Name = "Auto Upgrade Skill Tree (Fast)",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoUpgradeSkillTree = v
+	end,
+})
+
+local ResetMinuteLabel = SkillRebirthTab:CreateLabel("Reset Skill Tree: Mengecek sisa menit...")
+
+SkillRebirthTab:CreateToggle({
+	Name = "Auto Reset Skill Tree Saat Ready",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoResetSkillTreeWhenReady = v
+	end,
+})
+
+SkillRebirthTab:CreateSection("Rebirth")
+
+local RebirthStatusLabel = SkillRebirthTab:CreateLabel("Rebirth: -")
+
+SkillRebirthTab:CreateToggle({
+	Name = "Auto Rebirth",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoRebirth = v
+	end,
+})
+
+ClaimTab:CreateSection("Quest/Contract, Pass & Spin")
+
+ClaimTab:CreateToggle({
+	Name = "Auto Claim Quest/Contract, Pass & Spin",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoContract = v
+		dbg("Auto Claim Quest/Contract, Pass & Spin = " .. tostring(v))
+	end,
+})
+
+ClaimTab:CreateSection("Gift")
+
+ClaimTab:CreateToggle({
+	Name = "Auto Claim Gift",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoClaimGift = v
+	end,
+})
+
+ClaimTab:CreateSection("Traits & Codes")
+
+ClaimTab:CreateToggle({
+	Name = "Auto Roll Traits",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoRollTraits = v
+	end,
+})
+
+ClaimTab:CreateToggle({
+	Name = "Auto Equip Best Unlocked Trait",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoEquipBestTrait = v
+	end,
+})
+
+ClaimTab:CreateToggle({
+	Name = "Auto Redeem All Codes",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.AutoRedeemCodes = v
+		dbg("Auto Redeem All Codes = " .. tostring(v))
+		if v then
+			attemptedCodes = {}
+			task.spawn(autoRedeemAllCodes)
+		end
+	end,
+})
+
+SettingsTab:CreateSection("Visibility (Default Key: LeftControl)")
+
+SettingsTab:CreateToggle({
+	Name = "Show / Hide Hub UI",
+	CurrentValue = true,
+	Callback = function(v)
+		setUiVisibility(v)
+	end,
+})
+
+SettingsTab:CreateToggle({
+	Name = "Debug Console Logs",
+	CurrentValue = true,
+	Callback = function(v)
+		Config.DebugLogs = v
+	end,
+})
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then
+		return
+	end
+	if input.KeyCode == Config.ToggleKey then
+		setUiVisibility(not Config.MenuVisible)
+	end
+end)
+
+local activeToken = getgenv().XdanikyRunning
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(1.0)
+		pcall(function()
+			local isReady, leftSec = syncSkillResetCooldown()
+			ResetMinuteLabel:Set(formatMinutesLabel(leftSec))
+			if isReady and Config.AutoResetSkillTreeWhenReady then
+				local invoked = triggerResetSkillTree()
+				if invoked then
+					ResetMinuteLabel:Set("Reset Skill Tree: Sisa ~60m")
+				end
+			end
+		end)
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(0.6)
+		pcall(function()
+			local base = getOwnBase()
+			local cur, maxCap = getNetCounts(base)
+			if cur and maxCap then
+				NetStatusLabel:Set(("Net Space: %d / %d"):format(cur, maxCap))
+			else
+				NetStatusLabel:Set("Net Space: Menunggu jaring dilempar")
+			end
+		end)
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(0.45)
+		if Config.AutoFishing then
+			pcall(function()
+				local base = getOwnBase()
+				if base then
+					local netState = base:GetAttribute("NetState")
+					if netState == "Idle" and ThrowNetRemote then
+						ThrowNetRemote:FireServer()
+						lastThrowClock = os.clock()
+						task.wait(0.6)
+					elseif (netState == "Fishing" or netState == "Out" or netState == "Reeling") and ReelInRemote then
+						if isNetFull(base) then
+							ReelInRemote:FireServer()
+							task.wait(1.0)
+						end
+					end
+				end
+			end)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(1.0)
+		if Config.AutoSpearShoot then
+			pcall(processAutoSpearShoot)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(5)
+		if Config.AutoEquipBest then
+			pcall(function()
+				for _, remote in ipairs(Remotes:GetDescendants()) do
+					if remote:IsA("RemoteEvent") or remote:IsA("RemoteFunction") then
+						local name = remote.Name:lower()
+						if name:find("equip") or name:find("best") or name:find("cooler") then
+							remote:FireServer("EquipBest")
+						end
+					end
+				end
+
+				local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+				if playerGui then
+					for _, gui in ipairs(playerGui:GetDescendants()) do
+						if gui:IsA("TextButton") and isGuiActuallyShown(gui) and (gui.Text:upper():find("EQUIP BEST") or gui.Name:lower():find("equipbest")) then
+							fireGuiButton(gui)
+						end
+					end
+				end
+			end)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(2)
+		if Config.AutoUpgradeBoat then
+			pcall(processAutoUpgradeBoat)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(2)
+		if Config.AutoUpgradeHelper then
+			pcall(processAutoUpgradeHelper)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(2)
+		if Config.AutoUpgradeSpear then
+			pcall(processAutoUpgradeSpear)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(0.8)
+		if Config.AutoUpgradeSkillTree then
+			pcall(processAutoUpgradeSkillTree)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(2)
+		if Config.AutoUpgrade then
+			pcall(processAutoUpgrade)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(3)
+		if Config.AutoCollectPad then
+			pcall(function()
+				local base = getOwnBase()
+				local pedestals = base and base:FindFirstChild("Pedestals")
+				local character = LocalPlayer.Character
+				local hrp = character and character:FindFirstChild("HumanoidRootPart")
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+				if pedestals and hrp and humanoid and humanoid.Health > 0 then
+					stabilizeCharacter(character)
+					local savedCFrame = hrp.CFrame
+					local steppedAny = false
+
+					for _, pedestal in ipairs(pedestals:GetChildren()) do
+						if not Config.AutoCollectPad or not getgenv().XdanikyRunning or activeToken ~= getgenv().XdanikyRunning then
+							break
+						end
+
+						if isUnlockedPad(pedestal) then
+							local padPart = findPadPart(pedestal)
+							if padPart then
+								steppedAny = true
+								stabilizeCharacter(character)
+								hrp.CFrame = padPart.CFrame + Vector3.new(0, 3.2, 0)
+
+								if CollectPadReqRemote then
+									pcall(function()
+										CollectPadReqRemote:FireServer(pedestal)
+									end)
+								end
+
+								task.wait(0.25)
+								stabilizeCharacter(character)
+							end
+						end
+					end
+
+					if steppedAny and hrp and hrp.Parent then
+						hrp.CFrame = savedCFrame + Vector3.new(0, 1.5, 0)
+						stabilizeCharacter(character)
+					end
+				end
+			end)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(3)
+		if Config.AutoContract then
+			pcall(processAutoClaimContractsPassAndSpin)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(2)
+		pcall(function()
+			local playerData = cachedPlayerData
+			if Config.AutoRebirth and RebirthRemote and FishingShared then
+				local okFetch, freshData = pcall(function()
+					return Remotes.GetData:InvokeServer()
+				end)
+				if okFetch and type(freshData) == "table" then
+					playerData = freshData
+					cachedPlayerData = freshData
+				end
+			end
+
+			if playerData and FishingShared then
+				local currentRebirths = tonumber(playerData.Rebirths) or 0
+				local maxReb = tonumber(FishingShared.MaxRebirth) or math.huge
+				RebirthStatusLabel:Set(("Rebirth: %d / %s"):format(currentRebirths, maxReb == math.huge and "∞" or tostring(maxReb)))
+
+				if Config.AutoRebirth and RebirthRemote and currentRebirths < maxReb then
+					local canRebirth = FishingShared.CanRebirth(playerData)
+					if canRebirth then
+						RebirthRemote:FireServer()
+					end
+				end
+			end
+		end)
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(2.5)
+		if Config.AutoClaimGift then
+			pcall(processAutoClaimGift)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(0.6)
+		if Config.AutoRollTraits or Config.AutoEquipBestTrait then
+			pcall(processAutoRollAndEquipTraits)
+		end
+	end
+end)
+
+task.spawn(function()
+	while getgenv().XdanikyRunning and activeToken == getgenv().XdanikyRunning do
+		task.wait(8)
+		if Config.AutoRedeemCodes then
+			pcall(autoRedeemAllCodes)
+		end
+	end
+end)
+
+Rayfield:LoadConfiguration()
