@@ -7,7 +7,7 @@ getgenv().VO_CONFIG = {
     PotFarm = true,
     EggFarm = false,
     PetFarm = false, -- Third mode: farm pets from PetFarmList in order (natural task-aging)
-    EggBuy = false, -- If true (default): buy an egg when none in inventory. If false: no target eggs -> switch to PotFarm
+    EggBuy = true, -- If true (default): buy an egg when none in inventory. If false: no target eggs -> switch to PotFarm
     KeepEggFarm = false, -- If true, will keep trying to hatch eggs even when no bucks
     KeepPetFarm = false, -- If true, will switch back when PetFarmList targets appear
     EggName = {"Egg Name"},  -- Priority order: first egg tried, then second, etc.
@@ -52,7 +52,7 @@ getgenv().VO_CONFIG = {
     OpenBoxes = {"Box Name"}, -- Box names to open from inventory
 
     -- === LURE ===
-    BaitName = "Storm Chip Cookie Bait", -- "Storm Chip Cookie Bait" or "Cyclone Sponge Bait"
+    BaitName = "Bait Name", -- "Storm Chip Cookie Bait" or "Cyclone Sponge Bait"
     LightningFarm = true,
 
     -- === AUTO TRADE ===
